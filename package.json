@@ -1,0 +1,12 @@
+{
+  "name": "memorybrain-obsidian",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/core.test.js",
+    "e2e": "node --import \"${APP_DIR:-../memorybrain-obsidian-sync}/test/register.mjs\" --test test/e2e.test.js"
+  }
+}

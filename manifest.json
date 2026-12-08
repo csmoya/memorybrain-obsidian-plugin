@@ -1,0 +1,10 @@
+{
+  "id": "memorybrain",
+  "name": "MemoryBrain",
+  "version": "0.1.0",
+  "minAppVersion": "1.6.6",
+  "description": "Sync the memory your AI keeps in MemoryBrain into your vault as Markdown notes, sources and projects.",
+  "author": "Carlos Moya",
+  "authorUrl": "https://memorybrain.ai",
+  "isDesktopOnly": false
+}
