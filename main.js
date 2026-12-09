@@ -180,6 +180,9 @@ async function pushLocal({ call, base, fs, files, report }) {
 // mueven, ni se borran. Mientras quede alguno sin bajar, la revisión no avanza, para volver a intentarlo.
 const KINDS = [['notes', 'note'], ['sources', 'source'], ['projects', 'project'], ['context', 'context'], ['mentors', 'mentor']];
 const keyOf = (kind, id) => `${kind}:${id}`;
+// Los tipos que sabe bajar esta versión. Si la revisión guardada es de una versión que bajaba otros, no vale:
+// el servidor diría «nada nuevo» y lo que antes no se bajaba (Context/, Mentors/) no llegaría nunca.
+const KINDS_SIG = KINDS.map(([list]) => list).join(',');
 
 async function localState(fs, path, known) {
   const text = await fs.read(path);
@@ -189,7 +192,7 @@ async function localState(fs, path, known) {
 }
 
 async function syncOnce({ http, server, auth, onTokens, fs, state = {}, push = true }) {
-  const prev = { rev: state.rev || null, files: { ...(state.files || {}) } };
+  const prev = { rev: state.kinds === KINDS_SIG ? state.rev || null : null, files: { ...(state.files || {}) } };
   const call = (req) => authed(http, server, auth, req, onTokens);
   const base = trimSlash(server);
   const report = { written: [], renamed: [], removed: [], kept: [], pushed: [], pending: [], errors: [], held: [], same: false };
@@ -201,7 +204,7 @@ async function syncOnce({ http, server, auth, onTokens, fs, state = {}, push = t
   for (const p of report.held) for (const [k, f] of Object.entries(prev.files)) if (f.path === p) delete prev.files[k];
   if (report.held.length) prev.rev = null;
   const idx = await call({ url: `${base}/mcp/sync${prev.rev ? `?rev=${encodeURIComponent(prev.rev)}` : ''}`, method: 'GET' });
-  if (idx.same) return { state: prev, report: { ...report, same: !report.pushed.length } };
+  if (idx.same) return { state: { ...prev, kinds: KINDS_SIG }, report: { ...report, same: !report.pushed.length } };
 
   const files = { ...prev.files };
   const remote = new Map();
@@ -254,7 +257,7 @@ async function syncOnce({ http, server, auth, onTokens, fs, state = {}, push = t
     if (!here.exists || here.text !== item.md) { await fs.write(item.path, item.md); report.written.push(item.path); }
     files[key] = { h: item.h, path: item.path };
   }
-  return { state: { rev: blocked ? prev.rev : idx.rev, files }, report };
+  return { state: { rev: blocked ? prev.rev : idx.rev, kinds: KINDS_SIG, files }, report };
 }
 
 // La parte que habla con Obsidian. scripts/build.mjs pone delante src/core.js y lo deja todo en main.js.
@@ -294,7 +297,7 @@ const T = {
     pending: (n) => `${n} changed in both places: your version won and the server's is in MemoryBrain/Pending/.`,
     held: (n) => `${n} notes disappeared at once: they are not deleted from your memory and are downloaded again. To delete many at once, ask the chat.`,
     errors: (e) => `Could not send: ${e.map((x) => `${x.path.split('/').pop()} (${x.error})`).slice(0, 3).join('; ')}`,
-    readOnly: 'The MemoryBrain/ folder is your memory in Markdown. Edits to your notes and projects go back to MemoryBrain; if something changed in both places, your version wins and the other goes to Pending/. Dossiers/, Mentors/ and each project's decisions, gotchas and learnings are read-only.',
+    readOnly: 'The MemoryBrain/ folder is your memory in Markdown. Edits to your notes and projects go back to MemoryBrain; if something changed in both places, your version wins and the other goes to Pending/. Dossiers/, Mentors/ and each project\'s decisions, gotchas and learnings are read-only.',
   },
 };
 const t = () => T[String(moment?.locale?.() || 'en').startsWith('es') ? 'es' : 'en'];
@@ -385,7 +388,7 @@ class MemoryBrainPlugin extends Plugin {
   // Ficheros del vault, solo dentro de MemoryBrain/ (las rutas que da el servidor ya empiezan así; se comprueba).
   fs() {
     const vault = this.app.vault;
-    const inside = (p) => { const n = normalizePath(p); if (!n.startsWith('MemoryBrain/')) throw new Error(`fuera de MemoryBrain/: ${p}`); return n; };
+    const inside = (p) => { const n = normalizePath(p); if (n !== 'MemoryBrain' && !n.startsWith('MemoryBrain/')) throw new Error(`fuera de MemoryBrain/: ${p}`); return n; };
     const file = (p) => { const f = vault.getAbstractFileByPath(inside(p)); return f instanceof TFile ? f : null; };
     const ensureDir = async (p) => {
       const parts = inside(p).split('/').slice(0, -1);
@@ -428,7 +431,11 @@ class MemoryBrainPlugin extends Plugin {
       if (report.kept.length && manual) new Notice(t().kept(report.kept.length));
     } catch (e) {
       if (e.code === 'unauthorized') { this.data.auth.tokens = null; await this.save(); new Notice(t().expired); }
-      else if (manual) new Notice(`${t().failed}: ${e.message}`);
+      else {
+        // Sin aviso, un fallo de la sincronización automática no lo ve nadie (pasó el 9-dic): se avisa siempre y queda en la consola.
+        console.error('MemoryBrain sync', e);
+        new Notice(`${t().failed}: ${e.message}`, manual ? 5000 : 10000);
+      }
     } finally {
       this.running = false;
     }

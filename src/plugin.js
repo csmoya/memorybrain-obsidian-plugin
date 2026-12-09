@@ -35,7 +35,7 @@ const T = {
     pending: (n) => `${n} changed in both places: your version won and the server's is in MemoryBrain/Pending/.`,
     held: (n) => `${n} notes disappeared at once: they are not deleted from your memory and are downloaded again. To delete many at once, ask the chat.`,
     errors: (e) => `Could not send: ${e.map((x) => `${x.path.split('/').pop()} (${x.error})`).slice(0, 3).join('; ')}`,
-    readOnly: 'The MemoryBrain/ folder is your memory in Markdown. Edits to your notes and projects go back to MemoryBrain; if something changed in both places, your version wins and the other goes to Pending/. Dossiers/, Mentors/ and each project's decisions, gotchas and learnings are read-only.',
+    readOnly: 'The MemoryBrain/ folder is your memory in Markdown. Edits to your notes and projects go back to MemoryBrain; if something changed in both places, your version wins and the other goes to Pending/. Dossiers/, Mentors/ and each project\'s decisions, gotchas and learnings are read-only.',
   },
 };
 const t = () => T[String(moment?.locale?.() || 'en').startsWith('es') ? 'es' : 'en'];
@@ -126,7 +126,7 @@ class MemoryBrainPlugin extends Plugin {
   // Ficheros del vault, solo dentro de MemoryBrain/ (las rutas que da el servidor ya empiezan así; se comprueba).
   fs() {
     const vault = this.app.vault;
-    const inside = (p) => { const n = normalizePath(p); if (!n.startsWith('MemoryBrain/')) throw new Error(`fuera de MemoryBrain/: ${p}`); return n; };
+    const inside = (p) => { const n = normalizePath(p); if (n !== 'MemoryBrain' && !n.startsWith('MemoryBrain/')) throw new Error(`fuera de MemoryBrain/: ${p}`); return n; };
     const file = (p) => { const f = vault.getAbstractFileByPath(inside(p)); return f instanceof TFile ? f : null; };
     const ensureDir = async (p) => {
       const parts = inside(p).split('/').slice(0, -1);
@@ -169,7 +169,11 @@ class MemoryBrainPlugin extends Plugin {
       if (report.kept.length && manual) new Notice(t().kept(report.kept.length));
     } catch (e) {
       if (e.code === 'unauthorized') { this.data.auth.tokens = null; await this.save(); new Notice(t().expired); }
-      else if (manual) new Notice(`${t().failed}: ${e.message}`);
+      else {
+        // Sin aviso, un fallo de la sincronización automática no lo ve nadie (pasó el 9-dic): se avisa siempre y queda en la consola.
+        console.error('MemoryBrain sync', e);
+        new Notice(`${t().failed}: ${e.message}`, manual ? 5000 : 10000);
+      }
     } finally {
       this.running = false;
     }

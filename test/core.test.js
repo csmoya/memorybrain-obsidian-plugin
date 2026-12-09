@@ -51,6 +51,23 @@ test('la primera vez baja notas, fuentes y proyectos; la segunda, con la misma r
   assert.equal(s.calls.length, before + 1, 'solo el índice');
 });
 
+test('una revisión guardada por una versión anterior del plugin no vale: pide el índice entero y baja lo que faltaba', async () => {
+  const { s, http } = fakeServer({ notes: [N1], sources: [S1], projects: [P1] });
+  const fs = fakeFs();
+  const r1 = await syncOnce({ push: false, http, server: SERVER, auth: auth(), fs });
+  // Como lo dejó la versión 0.3: misma revisión, sin `kinds`. Con ella el servidor diría «nada nuevo».
+  const old = { rev: r1.state.rev, files: r1.state.files };
+  s.calls.length = 0;
+  const r2 = await syncOnce({ push: false, http, server: SERVER, auth: auth(), fs, state: old });
+  assert.equal(new URL(s.calls[0].url).searchParams.get('rev'), null);
+  assert.equal(r2.report.same, false);
+  assert.ok(r2.state.kinds);
+  s.calls.length = 0;
+  const r3 = await syncOnce({ push: false, http, server: SERVER, auth: auth(), fs, state: r2.state });
+  assert.equal(r3.report.same, true);
+  assert.equal(s.calls.length, 1);
+});
+
 test('lo que cambia en el servidor se actualiza, lo renombrado se mueve y lo borrado se borra', async () => {
   const { s, http } = fakeServer({ notes: [N1, N2] });
   const fs = fakeFs();

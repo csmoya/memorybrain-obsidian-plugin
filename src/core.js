@@ -177,6 +177,9 @@ async function pushLocal({ call, base, fs, files, report }) {
 // mueven, ni se borran. Mientras quede alguno sin bajar, la revisión no avanza, para volver a intentarlo.
 const KINDS = [['notes', 'note'], ['sources', 'source'], ['projects', 'project'], ['context', 'context'], ['mentors', 'mentor']];
 const keyOf = (kind, id) => `${kind}:${id}`;
+// Los tipos que sabe bajar esta versión. Si la revisión guardada es de una versión que bajaba otros, no vale:
+// el servidor diría «nada nuevo» y lo que antes no se bajaba (Context/, Mentors/) no llegaría nunca.
+const KINDS_SIG = KINDS.map(([list]) => list).join(',');
 
 async function localState(fs, path, known) {
   const text = await fs.read(path);
@@ -186,7 +189,7 @@ async function localState(fs, path, known) {
 }
 
 export async function syncOnce({ http, server, auth, onTokens, fs, state = {}, push = true }) {
-  const prev = { rev: state.rev || null, files: { ...(state.files || {}) } };
+  const prev = { rev: state.kinds === KINDS_SIG ? state.rev || null : null, files: { ...(state.files || {}) } };
   const call = (req) => authed(http, server, auth, req, onTokens);
   const base = trimSlash(server);
   const report = { written: [], renamed: [], removed: [], kept: [], pushed: [], pending: [], errors: [], held: [], same: false };
@@ -198,7 +201,7 @@ export async function syncOnce({ http, server, auth, onTokens, fs, state = {}, p
   for (const p of report.held) for (const [k, f] of Object.entries(prev.files)) if (f.path === p) delete prev.files[k];
   if (report.held.length) prev.rev = null;
   const idx = await call({ url: `${base}/mcp/sync${prev.rev ? `?rev=${encodeURIComponent(prev.rev)}` : ''}`, method: 'GET' });
-  if (idx.same) return { state: prev, report: { ...report, same: !report.pushed.length } };
+  if (idx.same) return { state: { ...prev, kinds: KINDS_SIG }, report: { ...report, same: !report.pushed.length } };
 
   const files = { ...prev.files };
   const remote = new Map();
@@ -251,5 +254,5 @@ export async function syncOnce({ http, server, auth, onTokens, fs, state = {}, p
     if (!here.exists || here.text !== item.md) { await fs.write(item.path, item.md); report.written.push(item.path); }
     files[key] = { h: item.h, path: item.path };
   }
-  return { state: { rev: blocked ? prev.rev : idx.rev, files }, report };
+  return { state: { rev: blocked ? prev.rev : idx.rev, kinds: KINDS_SIG, files }, report };
 }
