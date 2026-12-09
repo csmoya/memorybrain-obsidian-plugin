@@ -17,7 +17,10 @@ export const REDIRECT = 'obsidian://memorybrain-auth';
 export const CLIENT_NAME = 'MemoryBrain para Obsidian';
 const MAX_PULL = 200;
 const MAX_PUSH = 100;
-const READ_ONLY = new Set(['source', 'term', 'mentor']);   // Dossiers/, Search Terms/ y Mentors/
+const READ_ONLY = new Set(['source', 'term', 'mentor', 'context']);   // Dossiers/, Mentors/ y las decisiones, trampas y aprendizajes de Context/
+// Dónde se crean notas nuevas: las carpetas de cada tipo y el Context/Tech/ de cada proyecto (no sus gotchas/).
+const NOTE_DIRS = ['Literature Notes', 'Fleeting Notes', 'Permanent Notes', 'Research'];
+export const isNotePath = (path) => NOTE_DIRS.some((d) => path.startsWith(`${DIR}/${d}/`)) || new RegExp(`^${DIR}/Projects/[^/]+/Context/Tech/[^/]+\\.md$`).test(path);
 const DIR = 'MemoryBrain';
 // Si desaparecen de golpe muchas notas (otro dispositivo a medio sincronizar, una carpeta movida), no se borran en el
 // servidor: se vuelven a bajar y se avisa. Borrar más de esto a la vez se hace desde el chat.
@@ -115,8 +118,8 @@ export async function localChanges(fs, files) {
     if (text === null || text === undefined) { if (kind === 'note') missing.push(key); continue; }  // un proyecto que falta se vuelve a bajar
     if ((await sha16(text)) !== k.h) changes.push({ key, kind, id: idOfKey(key), base: k.h, path: k.path, md: text });
   }
-  for (const path of (await fs.list(`${DIR}/Literature Notes`)) || []) {
-    if (known.has(path) || !path.endsWith('.md')) continue;
+  for (const path of (await fs.list(DIR)) || []) {
+    if (known.has(path) || !path.endsWith('.md') || !isNotePath(path)) continue;
     const text = await fs.read(path);
     if (text === null || !text.trim()) continue;
     const id = idInFrontmatter(text);
@@ -172,7 +175,7 @@ async function pushLocal({ call, base, fs, files, report }) {
 // state = { rev, files: { 'note:n7': { h, path }, 'source:s2': …, 'project:p1': … } }: lo último que se bajó.
 // Un fichero está «editado en local» si su huella ya no es la que se bajó. Esos no se tocan: ni se pisan, ni se
 // mueven, ni se borran. Mientras quede alguno sin bajar, la revisión no avanza, para volver a intentarlo.
-const KINDS = [['notes', 'note'], ['sources', 'source'], ['projects', 'project'], ['terms', 'term'], ['mentors', 'mentor']];
+const KINDS = [['notes', 'note'], ['sources', 'source'], ['projects', 'project'], ['context', 'context'], ['mentors', 'mentor']];
 const keyOf = (kind, id) => `${kind}:${id}`;
 
 async function localState(fs, path, known) {

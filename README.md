@@ -2,22 +2,31 @@
 
 Brings the memory your AI keeps in [MemoryBrain](https://memorybrain.ai/) into your vault as plain Markdown files, so you can read and check it where you already work. ChatGPT, Claude and your phone keep using the same memory through MemoryBrain's remote MCP server.
 
-> **Two-way sync (0.2).** Edits in `MemoryBrain/Literature Notes/` and `MemoryBrain/Projects/` go back to MemoryBrain a few seconds after you stop typing: editing a note, renaming it (changes its title), writing a new one, deleting it, ticking or adding a task in a project. If a note changed in both places, your version wins and the server's copy goes to `MemoryBrain/Pending/`. If many notes disappear at once, they are not deleted from your memory: they are downloaded again. `MemoryBrain/Dossiers/`, `MemoryBrain/Search Terms/` and `MemoryBrain/Mentors/` are read-only. Each note links to its dossier, its mentor, the notes extracted with it and the search terms it shares with other notes; each project lists its related notes, so the graph view shows how your memory connects.
+> **Two-way sync.** Edits to your notes and projects go back to MemoryBrain a few seconds after you stop typing: editing a note, renaming it (changes its title), writing a new one, deleting it, moving it to a project with `project: "[[Name]]"`, ticking or adding a task in a project. If a note changed in both places, your version wins and the server's copy goes to `MemoryBrain/Pending/`. If many notes disappear at once, they are not deleted from your memory: they are downloaded again. Dossiers, mentors and each project's decisions, gotchas and learnings are read-only: they change from the chat.
 
 ## What you get
 
 ```
 MemoryBrain/
-  Literature Notes/  one note per file (type: literature): source, mentor and search terms as links, quote, body, your additions
-  Dossiers/          one file per source (type: dossier), with links to its notes
-  Search Terms/      one page per term shared by two or more notes (type: search-term)
+  Literature Notes/  ideas from authors (type: literature): dossier, mentor, quote, body, your additions
+  Fleeting Notes/    your own notes that belong to no project (type: fleeting)
+  Permanent Notes/   your confirmed criteria (type: permanent)
+  Research/          syntheses (type: synthesis)
+  Dossiers/          one file per external source (type: dossier), with links to its notes
   Mentors/           one page per author you have read (type: mentor)
-  Projects/          one file per project (type: project-status): status, next step, tasks as checkboxes, decisions, gotchas, related notes
+  Projects/<name>/
+    <name>.md        status, next step, tasks as checkboxes, related notes (type: project-status)
+    Context/
+      Tech/          your notes for this project (type: reference), editable
+      Tech/gotchas/  Got-… (type: gotcha), read-only
+      decision-logs/ DL-… (type: decision-log), read-only
+      observations/  OB-… learnings (type: observation), read-only
   Pending/           the server's copy when a note changed in both places
-
-The layout and the frontmatter follow the conventions of an Open Brain vault: the file name is the title, the
-properties hold the links, and `mb_id` is the id MemoryBrain uses to recognise a note after you rename it.
 ```
+
+The layout and the frontmatter follow the conventions of an Open Brain vault, and each project is laid out like a
+company brain's `Context/`. The file name is the title, the properties hold the links, and `mb_id` is the id
+MemoryBrain uses to recognise a note after you rename it. Search terms stay as plain text in `search_terms`.
 
 The plugin only touches the `MemoryBrain/` folder. Nothing else in your vault is read or sent anywhere.
 
@@ -25,7 +34,7 @@ The plugin only touches the `MemoryBrain/` folder. Nothing else in your vault is
 
 - **Account required.** You need a MemoryBrain account.
 - **Paid service.** MemoryBrain has no free plan, so you need a paid plan to use the plugin.
-- **Network use.** The plugin connects to `app.memorybrain.ai` (or the server you set) to sign you in, download your memory and send back what you edit in `MemoryBrain/Literature Notes/` and `MemoryBrain/Projects/`. Nothing outside the `MemoryBrain/` folder is read or sent.
+- **Network use.** The plugin connects to `app.memorybrain.ai` (or the server you set) to sign you in, download your memory and send back what you edit in your notes and projects inside `MemoryBrain/`. Nothing outside the `MemoryBrain/` folder is read or sent.
 - **Privacy.** The plugin has no telemetry. The server keeps usage counts, as its [privacy policy](https://app.memorybrain.ai/privacidad) explains.
 - **Sign-in tokens.** The tokens are stored in the plugin's `data.json` inside your vault's `.obsidian` folder. Don't share that file. **Disconnect** in the settings forgets them.
 

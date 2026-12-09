@@ -76,14 +76,14 @@ test('el plugin se conecta, baja la memoria a MemoryBrain/ y recoge lo que guard
 
   // Una nota nueva en el servidor (por la subida de la sincronización, que en el servidor es lo mismo que la guarde un agente).
   const push = await a.http({ url: `${ORIGIN}/mcp/sync/push`, method: 'POST', headers: { authorization: `Bearer ${auth.tokens.access}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ changes: [{ path: 'MemoryBrain/Literature Notes/Las reuniones cortas deciden más.md', md: 'Una reunión de quince minutos obliga a llegar con la decisión preparada.\n' }] }) });
+    body: JSON.stringify({ changes: [{ path: 'MemoryBrain/Fleeting Notes/Las reuniones cortas deciden más.md', md: 'Una reunión de quince minutos obliga a llegar con la decisión preparada.\n' }] }) });
   assert.equal(push.data.results[0].status, 'created');
 
   const fs = vault();
   const r1 = await syncOnce({ http: a.http, server: ORIGIN, auth, fs });
-  assert.ok(fs.m.has('MemoryBrain/Literature Notes/Las reuniones cortas deciden más.md'), [...fs.m.keys()].join(', '));
-  assert.match(fs.m.get('MemoryBrain/Literature Notes/Las reuniones cortas deciden más.md'), /^---\ntype: literature\n[\s\S]*\nmb_id: n\d+\n/);
-  assert.ok([...fs.m.keys()].some((k) => k.startsWith('MemoryBrain/Dossiers/')), 'y su fuente');
+  assert.ok(fs.m.has('MemoryBrain/Fleeting Notes/Las reuniones cortas deciden más.md'), [...fs.m.keys()].join(', '));
+  assert.match(fs.m.get('MemoryBrain/Fleeting Notes/Las reuniones cortas deciden más.md'), /^---\ntype: fleeting\n[\s\S]*\nmb_id: n\d+\n/);
+  assert.match(fs.m.get('MemoryBrain/Fleeting Notes/Las reuniones cortas deciden más.md'), /\ncaptured_during: "/, 'de dónde salió, sin dossier: un dossier es una fuente de fuera');
 
   // Nada cambió: la segunda pasada no reescribe.
   const r2 = await syncOnce({ http: a.http, server: ORIGIN, auth, fs, state: r1.state });
@@ -91,12 +91,12 @@ test('el plugin se conecta, baja la memoria a MemoryBrain/ y recoge lo que guard
 
   // Llega otra nota; la próxima pasada la baja y deja la primera como estaba.
   await a.http({ url: `${ORIGIN}/mcp/sync/push`, method: 'POST', headers: { authorization: `Bearer ${auth.tokens.access}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ changes: [{ path: 'MemoryBrain/Literature Notes/Escribir antes de hablar ordena la reunión.md', md: 'Escribir el orden del día antes de hablar ordena la reunión entera.\n' }] }) });
-  const first = fs.m.get('MemoryBrain/Literature Notes/Las reuniones cortas deciden más.md');
+    body: JSON.stringify({ changes: [{ path: 'MemoryBrain/Fleeting Notes/Escribir antes de hablar ordena la reunión.md', md: 'Escribir el orden del día antes de hablar ordena la reunión entera.\n' }] }) });
+  const first = fs.m.get('MemoryBrain/Fleeting Notes/Las reuniones cortas deciden más.md');
   const r3 = await syncOnce({ http: a.http, server: ORIGIN, auth, fs, state: r2.state });
-  assert.ok(fs.m.has('MemoryBrain/Literature Notes/Escribir antes de hablar ordena la reunión.md'));
-  // La primera solo cambia si ahora comparte un término con la nueva (su término pasa a ser un enlace a Términos/).
-  const now = fs.m.get('MemoryBrain/Literature Notes/Las reuniones cortas deciden más.md');
+  assert.ok(fs.m.has('MemoryBrain/Fleeting Notes/Escribir antes de hablar ordena la reunión.md'));
+  // La primera no cambia salvo, si acaso, sus enlaces.
+  const now = fs.m.get('MemoryBrain/Fleeting Notes/Las reuniones cortas deciden más.md');
   const plain = (t) => t.replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, '$1');
   assert.equal(plain(now), plain(first), 'solo cambian los enlaces');
 });
@@ -113,7 +113,7 @@ test('sin token, o con uno de otra persona, el plugin no ve nada ajeno', async (
   const carmen = await login('carmen@example.com');
   const luis = await login('luis@example.com');
   await a.http({ url: `${ORIGIN}/mcp/sync/push`, method: 'POST', headers: { authorization: `Bearer ${carmen.tokens.access}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ changes: [{ path: 'MemoryBrain/Literature Notes/Nota de Carmen.md', md: 'Una nota que solo es de Carmen y de nadie más.\n' }] }) });
+    body: JSON.stringify({ changes: [{ path: 'MemoryBrain/Fleeting Notes/Nota de Carmen.md', md: 'Una nota que solo es de Carmen y de nadie más.\n' }] }) });
   const fs = vault();
   await syncOnce({ http: a.http, server: ORIGIN, auth: luis, fs });
   assert.equal([...fs.m.keys()].length, 0);
@@ -139,11 +139,11 @@ const NOTA = (t) => `${t}\n`;
 
 test('lo editado en Obsidian vuelve: cuerpo, «Lo que añado yo», renombrar, nota nueva y borrar', async () => {
   const c = await connected();
-  await c.push([{ path: 'MemoryBrain/Literature Notes/Las reuniones cortas deciden más.md', md: NOTA('Una reunión de quince minutos obliga a llegar con la decisión preparada.') },
-    { path: 'MemoryBrain/Literature Notes/Escribir antes de hablar.md', md: NOTA('Escribir el orden del día antes de hablar ordena la reunión entera.') }]);
+  await c.push([{ path: 'MemoryBrain/Fleeting Notes/Las reuniones cortas deciden más.md', md: NOTA('Una reunión de quince minutos obliga a llegar con la decisión preparada.') },
+    { path: 'MemoryBrain/Fleeting Notes/Escribir antes de hablar.md', md: NOTA('Escribir el orden del día antes de hablar ordena la reunión entera.') }]);
   const fs = vault();
   let { state } = await c.run(fs);
-  const A = 'MemoryBrain/Literature Notes/Las reuniones cortas deciden más.md', B = 'MemoryBrain/Literature Notes/Escribir antes de hablar.md';
+  const A = 'MemoryBrain/Fleeting Notes/Las reuniones cortas deciden más.md', B = 'MemoryBrain/Fleeting Notes/Escribir antes de hablar.md';
   // Edición: «Lo que añado yo».
   fs.m.set(A, `${fs.m.get(A)}\n## Lo que añado yo\nEn mi equipo funcionó con un límite de 15 minutos.\n`);
   let r = await c.run(fs, state); state = r.state;
@@ -154,14 +154,14 @@ test('lo editado en Obsidian vuelve: cuerpo, «Lo que añado yo», renombrar, no
   assert.equal(r.report.pushed.length, 0);
   assert.equal(r.report.written.length, 0);
   // Renombrar el fichero cambia el título.
-  fs.m.set('MemoryBrain/Literature Notes/El orden del día escrito ordena la reunión.md', fs.m.get(B)); fs.m.delete(B);
+  fs.m.set('MemoryBrain/Fleeting Notes/El orden del día escrito ordena la reunión.md', fs.m.get(B)); fs.m.delete(B);
   r = await c.run(fs, state); state = r.state;
   let srv = await c.server();
-  assert.ok(srv.has('MemoryBrain/Literature Notes/El orden del día escrito ordena la reunión.md'));
+  assert.ok(srv.has('MemoryBrain/Fleeting Notes/El orden del día escrito ordena la reunión.md'));
   assert.ok(!srv.has(B));
   assert.ok(!fs.m.has(B));
   // Nota nueva escrita a mano, sin frontmatter: entra y el fichero recibe su id.
-  const N = 'MemoryBrain/Literature Notes/Decidir por escrito evita reabrir.md';
+  const N = 'MemoryBrain/Fleeting Notes/Decidir por escrito evita reabrir.md';
   fs.m.set(N, NOTA('Lo que se decide por escrito no se vuelve a discutir en la reunión siguiente.'));
   r = await c.run(fs, state); state = r.state;
   assert.ok(r.report.pushed.some((x) => x.status === 'created'));
@@ -177,10 +177,10 @@ test('lo editado en Obsidian vuelve: cuerpo, «Lo que añado yo», renombrar, no
 
 test('si una nota cambió en los dos sitios, gana el vault y la del servidor queda en Pending/', async () => {
   const c = await connected();
-  await c.push([{ path: 'MemoryBrain/Literature Notes/Las reuniones cortas deciden más.md', md: NOTA('Una reunión de quince minutos obliga a llegar con la decisión preparada.') }]);
+  await c.push([{ path: 'MemoryBrain/Fleeting Notes/Las reuniones cortas deciden más.md', md: NOTA('Una reunión de quince minutos obliga a llegar con la decisión preparada.') }]);
   const fs = vault();
   let { state } = await c.run(fs);
-  const A = 'MemoryBrain/Literature Notes/Las reuniones cortas deciden más.md';
+  const A = 'MemoryBrain/Fleeting Notes/Las reuniones cortas deciden más.md';
   // Otro dispositivo (o un agente) cambia la nota en el servidor.
   const other = vault(); const o = await c.run(other);
   other.m.set(A, `${other.m.get(A)}\n## Lo que añado yo\nDesde el móvil.\n`);
@@ -200,7 +200,7 @@ test('un proyecto: marcar una casilla y añadir una tarea en Obsidian llega al p
   assert.equal(res.status, 200);
   const fs = vault();
   let { state } = await c.run(fs);
-  const P = 'MemoryBrain/Projects/Mudanza.md';
+  const P = 'MemoryBrain/Projects/Mudanza/Mudanza.md';
   assert.ok(fs.m.has(P), [...fs.m.keys()].join(', '));
   fs.m.set(P, fs.m.get(P).replace('- [ ] Pedir presupuesto de la mudanza', '- [x] Pedir presupuesto de la mudanza').replace('## Tareas\n', '## Tareas\n- [ ] Contratar el seguro de hogar\n'));
   const r = await c.run(fs, state); state = r.state;
@@ -216,28 +216,38 @@ test('un proyecto: marcar una casilla y añadir una tarea en Obsidian llega al p
 
 test('si desaparecen muchas notas de golpe no se borran: se vuelven a bajar', async () => {
   const c = await connected();
-  await c.push(Array.from({ length: 8 }, (_, i) => ({ path: `MemoryBrain/Literature Notes/Idea número ${i + 1} sobre reuniones.md`, md: NOTA(`La idea número ${i + 1} dice algo distinto sobre cómo preparar reuniones.`) })));
+  await c.push(Array.from({ length: 8 }, (_, i) => ({ path: `MemoryBrain/Fleeting Notes/Idea número ${i + 1} sobre reuniones.md`, md: NOTA(`La idea número ${i + 1} dice algo distinto sobre cómo preparar reuniones.`) })));
   const fs = vault();
   const { state } = await c.run(fs);
-  for (let i = 1; i <= 7; i++) fs.m.delete(`MemoryBrain/Literature Notes/Idea número ${i} sobre reuniones.md`);
+  for (let i = 1; i <= 7; i++) fs.m.delete(`MemoryBrain/Fleeting Notes/Idea número ${i} sobre reuniones.md`);
   const r = await c.run(fs, state);
   assert.equal(r.report.held.length, 7);
   assert.equal(r.report.pushed.length, 0);
-  assert.equal([...(await c.server()).keys()].filter((k) => k.startsWith('MemoryBrain/Literature Notes/')).length, 8);
-  assert.equal([...fs.m.keys()].filter((k) => k.startsWith('MemoryBrain/Literature Notes/')).length, 8, 'vuelven al vault');
+  assert.equal([...(await c.server()).keys()].filter((k) => k.startsWith('MemoryBrain/Fleeting Notes/')).length, 8);
+  assert.equal([...fs.m.keys()].filter((k) => k.startsWith('MemoryBrain/Fleeting Notes/')).length, 8, 'vuelven al vault');
 });
 
-test('Términos/ baja como solo lectura y las notas enlazan a su página', async () => {
+test('lo suyo de un proyecto vive en Projects/<proyecto>/Context/: moverla con project:, crearla allí y las trampas en solo lectura', async () => {
   const c = await connected();
-  await c.push([{ path: 'MemoryBrain/Literature Notes/Las reuniones cortas deciden más.md', md: '---\nterms: ["reuniones", "tiempo"]\n---\nUna reunión de quince minutos obliga a llegar con la decisión preparada.\n' },
-    { path: 'MemoryBrain/Literature Notes/Escribir antes de hablar.md', md: '---\nterms: ["reuniones", "escritura"]\n---\nEscribir el orden del día antes de hablar ordena la reunión entera.\n' }]);
+  await c.mcp('update_project', { title: 'Web', why: 'La web del producto.', add_gotchas: [{ text: 'La caché disimula un deploy roto.', avoid: 'Comparar lo servido.' }] });
+  await c.push([{ path: 'MemoryBrain/Fleeting Notes/Despliego desde la rama buena.md', md: '---\nsearch_terms: ["deploy", "ramas"]\n---\nAntes de desplegar compruebo qué rama sirve producción.\n' }]);
   const fs = vault();
   let { state } = await c.run(fs);
-  const T = 'MemoryBrain/Search Terms/reuniones.md';
-  assert.ok(fs.m.has(T), [...fs.m.keys()].join(', '));
-  assert.match(fs.m.get('MemoryBrain/Literature Notes/Escribir antes de hablar.md'), /search_terms: \["\[\[reuniones\]\]", "escritura"\]/);
-  fs.m.set(T, `${fs.m.get(T)}\nAñadido a mano.\n`);
-  const r = await c.run(fs, state);
-  assert.equal(r.report.pushed.length, 0);
-  assert.match(fs.m.get(T), /Añadido a mano/, 'no se pisa');
+  const F = 'MemoryBrain/Fleeting Notes/Despliego desde la rama buena.md';
+  const G = 'MemoryBrain/Projects/Web/Context/Tech/gotchas/Got-La caché disimula un deploy roto.md';
+  assert.ok(fs.m.has(F) && fs.m.has(G), [...fs.m.keys()].join(', '));
+  assert.equal([...fs.m.keys()].some((k) => k.startsWith('MemoryBrain/Search Terms/')), false, 'sin páginas de términos');
+  // project: la lleva al proyecto.
+  fs.m.set(F, fs.m.get(F).replace('captured_during', 'project: "[[Web]]"\ncaptured_during'));
+  let r = await c.run(fs, state); state = r.state;
+  const T = 'MemoryBrain/Projects/Web/Context/Tech/Despliego desde la rama buena.md';
+  assert.ok(fs.m.has(T) && !fs.m.has(F), [...fs.m.keys()].join(', '));
+  assert.match(fs.m.get(T), /^---\ntype: reference\n/);
+  // Una nota nueva escrita en Context/Tech/ entra en el proyecto; una trampa editada no se sube.
+  fs.m.set('MemoryBrain/Projects/Web/Context/Tech/Las imágenes van sin lazy arriba.md', 'La imagen del primer pliegue sin lazy mejora el LCP de la portada.\n');
+  fs.m.set(G, `${fs.m.get(G)}\nAñadido a mano.\n`);
+  r = await c.run(fs, state);
+  assert.deepEqual(r.report.pushed.map((x) => x.status), ['created']);
+  assert.ok((await c.server()).has('MemoryBrain/Projects/Web/Context/Tech/Las imágenes van sin lazy arriba.md'));
+  assert.match(fs.m.get(G), /Añadido a mano/, 'no se pisa');
 });
