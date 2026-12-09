@@ -144,6 +144,7 @@ class MemoryBrainPlugin extends Plugin {
       },
       rename: async (from, to) => { const f = file(from); if (!f) return; await ensureDir(to); await this.app.fileManager.renameFile(f, inside(to)); },
       remove: async (p) => { const f = file(p); if (f) await this.app.fileManager.trashFile(f); },
+      mkdir: async (dir) => { await ensureDir(`${dir}/x`); },
       list: async (dir) => { const d = `${inside(dir)}/`; return vault.getMarkdownFiles().map((f) => f.path).filter((p) => p.startsWith(d)); },
     };
   }

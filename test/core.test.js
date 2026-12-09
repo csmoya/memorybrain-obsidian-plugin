@@ -2,7 +2,7 @@
 // borra y, sobre todo, que una edición del usuario no se pisa nunca.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { syncOnce, sha16, startLogin, finishLogin, authed, REDIRECT } from '../src/core.js';
+import { syncOnce, sha16, startLogin, finishLogin, authed, REDIRECT, BASE_DIRS } from '../src/core.js';
 
 const SERVER = 'https://app.example';
 
@@ -49,6 +49,19 @@ test('la primera vez baja notas, fuentes y proyectos; la segunda, con la misma r
   const r2 = await syncOnce({ push: false, http, server: SERVER, auth: auth(), fs, state: r1.state });
   assert.equal(r2.report.same, true);
   assert.equal(s.calls.length, before + 1, 'solo el índice');
+});
+
+test('las carpetas de Literature, Fleeting y Permanent Notes se crean aunque no haya ninguna nota, también si nada cambió', async () => {
+  const { http } = fakeServer({ notes: [N1] });
+  const dirs = new Set();
+  const fs = { ...fakeFs(), mkdir: async (d) => { dirs.add(d); } };
+  const r1 = await syncOnce({ push: false, http, server: SERVER, auth: auth(), fs });
+  assert.deepEqual([...dirs].sort(), ['MemoryBrain/Fleeting Notes', 'MemoryBrain/Literature Notes', 'MemoryBrain/Permanent Notes']);
+  assert.ok(BASE_DIRS.includes('Permanent Notes'));
+  dirs.clear();
+  const r2 = await syncOnce({ push: false, http, server: SERVER, auth: auth(), fs, state: r1.state });
+  assert.equal(r2.report.same, true);
+  assert.equal(dirs.size, 3, 'si alguien borra la carpeta vacía, vuelve en la siguiente sincronización');
 });
 
 test('una revisión guardada por una versión anterior del plugin no vale: pide el índice entero y baja lo que faltaba', async () => {

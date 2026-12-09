@@ -24,3 +24,14 @@ test('el acceso al vault lista MemoryBrain/ entera y rechaza lo de fuera', async
   await assert.rejects(fs.read('Otra/c.md'), /fuera de MemoryBrain/);
   await assert.rejects(fs.read('MemoryBrainX/c.md'), /fuera de MemoryBrain/);
 });
+
+test('mkdir crea la carpeta vacía (y la de arriba) solo si falta, y no sale de MemoryBrain/', async () => {
+  const made = [];
+  const have = new Set(['MemoryBrain']);
+  const vault = { getMarkdownFiles: () => [], getAbstractFileByPath: (p) => (have.has(p) ? {} : null), createFolder: async (p) => { made.push(p); have.add(p); } };
+  const fs = new Plugin({ vault }).fs();
+  await fs.mkdir('MemoryBrain/Permanent Notes');
+  await fs.mkdir('MemoryBrain/Permanent Notes');
+  assert.deepEqual(made, ['MemoryBrain/Permanent Notes']);
+  await assert.rejects(fs.mkdir('Otra'), /fuera de MemoryBrain/);
+});

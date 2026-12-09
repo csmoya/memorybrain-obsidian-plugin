@@ -14,7 +14,7 @@
 // en los dos sitios, gana el vault y la versión del servidor queda en MemoryBrain/Pending/. Las fuentes son de
 // solo lectura: una fuente editada no se sube ni se pisa. Un fichero que no se pudo subir tampoco se pisa.
 //
-// fs, además: fs.list(dir) → rutas .md bajo dir.
+// fs, además: fs.list(dir) → rutas .md bajo dir · fs.mkdir(dir), opcional: crea la carpeta si no existe.
 
 const REDIRECT = 'obsidian://memorybrain-auth';
 const CLIENT_NAME = 'MemoryBrain para Obsidian';
@@ -23,6 +23,8 @@ const MAX_PUSH = 100;
 const READ_ONLY = new Set(['source', 'term', 'mentor', 'context']);   // Dossiers/, Mentors/ y las decisiones, trampas y aprendizajes de Context/
 // Dónde se crean notas nuevas: las carpetas de cada tipo y el Context/Tech/ de cada proyecto (no sus gotchas/).
 const NOTE_DIRS = ['Literature Notes', 'Fleeting Notes', 'Permanent Notes', 'Research'];
+// Las carpetas de los tres tipos de nota están siempre, aunque estén vacías (Carlos echó en falta Permanent Notes, 9-dic).
+const BASE_DIRS = ['Literature Notes', 'Fleeting Notes', 'Permanent Notes'];
 const isNotePath = (path) => NOTE_DIRS.some((d) => path.startsWith(`${DIR}/${d}/`)) || new RegExp(`^${DIR}/Projects/[^/]+/Context/Tech/[^/]+\\.md$`).test(path);
 const DIR = 'MemoryBrain';
 // Si desaparecen de golpe muchas notas (otro dispositivo a medio sincronizar, una carpeta movida), no se borran en el
@@ -204,6 +206,7 @@ async function syncOnce({ http, server, auth, onTokens, fs, state = {}, push = t
   for (const p of report.held) for (const [k, f] of Object.entries(prev.files)) if (f.path === p) delete prev.files[k];
   if (report.held.length) prev.rev = null;
   const idx = await call({ url: `${base}/mcp/sync${prev.rev ? `?rev=${encodeURIComponent(prev.rev)}` : ''}`, method: 'GET' });
+  if (fs.mkdir) for (const d of BASE_DIRS) await fs.mkdir(`${DIR}/${d}`);
   if (idx.same) return { state: { ...prev, kinds: KINDS_SIG }, report: { ...report, same: !report.pushed.length } };
 
   const files = { ...prev.files };
@@ -406,6 +409,7 @@ class MemoryBrainPlugin extends Plugin {
       },
       rename: async (from, to) => { const f = file(from); if (!f) return; await ensureDir(to); await this.app.fileManager.renameFile(f, inside(to)); },
       remove: async (p) => { const f = file(p); if (f) await this.app.fileManager.trashFile(f); },
+      mkdir: async (dir) => { await ensureDir(`${dir}/x`); },
       list: async (dir) => { const d = `${inside(dir)}/`; return vault.getMarkdownFiles().map((f) => f.path).filter((p) => p.startsWith(d)); },
     };
   }
