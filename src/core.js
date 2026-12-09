@@ -6,12 +6,21 @@
 //   http({ url, method, headers, body })  → { status, data }   (requestUrl en Obsidian; el worker en los tests)
 //   fs.read(path) → string | null · fs.write(path, text) · fs.rename(from, to) · fs.remove(path)
 //
-// Versión 0.1: solo lectura. El servidor manda, salvo en una cosa: un fichero que el usuario ha editado en el vault
-// no se pisa nunca. Se deja como está y se avisa; la ida y vuelta de esas ediciones llega en la 0.2.
+// Versión 0.2: ida y vuelta. Cada pasada sube primero lo cambiado en el vault (notas editadas, renombradas, nuevas
+// en MemoryBrain/Notas/ y borradas; proyectos editados) y después baja lo cambiado en el servidor. Si una nota cambió
+// en los dos sitios, gana el vault y la versión del servidor queda en MemoryBrain/Pendientes/. Las fuentes son de
+// solo lectura: una fuente editada no se sube ni se pisa. Un fichero que no se pudo subir tampoco se pisa.
+//
+// fs, además: fs.list(dir) → rutas .md bajo dir.
 
 export const REDIRECT = 'obsidian://memorybrain-auth';
 export const CLIENT_NAME = 'MemoryBrain para Obsidian';
 const MAX_PULL = 200;
+const MAX_PUSH = 100;
+const DIR = 'MemoryBrain';
+// Si desaparecen de golpe muchas notas (otro dispositivo a medio sincronizar, una carpeta movida), no se borran en el
+// servidor: se vuelven a bajar y se avisa. Borrar más de esto a la vez se hace desde el chat.
+const MASS_DELETE = { count: 5, share: 0.1 };
 
 // ── Utilidades ────────────────────────────────────────────────────────────────────────────────────────────────
 const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -88,11 +97,80 @@ export async function authed(http, server, auth, req, onTokens) {
   return r.data;
 }
 
+// ── Subida ────────────────────────────────────────────────────────────────────────────────────────────────────
+const idInFrontmatter = (text) => (String(text).match(/^---\r?\n[\s\S]*?^id:\s*["']?([A-Za-z0-9_-]+)["']?\s*$/m) || [])[1] || null;
+const kindOfKey = (key) => key.split(':')[0];
+const idOfKey = (key) => key.slice(key.indexOf(':') + 1);
+
+// Qué ha cambiado en el vault desde la última pasada, contra las huellas guardadas.
+export async function localChanges(fs, files) {
+  const changes = [], missing = [];
+  const known = new Set(Object.values(files).map((f) => f.path));
+  for (const [key, k] of Object.entries(files)) {
+    const kind = kindOfKey(key);
+    if (kind === 'source' || kind === 'term') continue;    // solo lectura
+    const text = await fs.read(k.path);
+    if (text === null || text === undefined) { if (kind === 'note') missing.push(key); continue; }  // un proyecto que falta se vuelve a bajar
+    if ((await sha16(text)) !== k.h) changes.push({ key, kind, id: idOfKey(key), base: k.h, path: k.path, md: text });
+  }
+  for (const path of (await fs.list(`${DIR}/Notas`)) || []) {
+    if (known.has(path) || !path.endsWith('.md')) continue;
+    const text = await fs.read(path);
+    if (text === null || !text.trim()) continue;
+    const id = idInFrontmatter(text);
+    const at = id ? missing.indexOf(`note:${id}`) : -1;
+    if (at >= 0) {                                          // la misma nota con otro nombre: renombrada
+      const key = missing.splice(at, 1)[0];
+      changes.push({ key, kind: 'note', id, base: files[key].h, path, md: text });
+    } else changes.push({ key: null, kind: 'note', id: null, path, md: text });   // nueva (o copia de otra)
+  }
+  const notes = Object.keys(files).filter((k) => kindOfKey(k) === 'note').length;
+  const held = missing.length > MASS_DELETE.count && missing.length > notes * MASS_DELETE.share;
+  if (!held) for (const key of missing) changes.push({ key, kind: 'note', id: idOfKey(key), base: files[key].h, deleted: true });
+  return { changes, held: held ? missing.map((k) => files[k].path) : [] };
+}
+
+const wire = (c) => (c.kind === 'project' ? { kind: 'project', id: c.id, base: c.base, path: c.path, md: c.md }
+  : c.deleted ? { id: c.id, base: c.base, deleted: true }
+    : c.id ? { id: c.id, base: c.base, path: c.path, md: c.md } : { path: c.path, md: c.md });
+
+async function freePath(fs, path) {
+  if ((await fs.read(path)) === null) return path;
+  for (let i = 2; i < 100; i++) { const p = path.replace(/\.md$/, ` ${i}.md`); if ((await fs.read(p)) === null) return p; }
+  return path.replace(/\.md$/, ` ${Date.now()}.md`);
+}
+
+async function pushLocal({ call, base, fs, files, report }) {
+  const { changes, held } = await localChanges(fs, files);
+  report.held = held;
+  for (let i = 0; i < changes.length; i += MAX_PUSH) {
+    const batch = changes.slice(i, i + MAX_PUSH);
+    const r = await call({ url: `${base}/mcp/sync/push`, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ changes: batch.map(wire) }) });
+    for (const res of r.results || []) {
+      const c = batch[res.i];
+      if (!c) continue;
+      if (res.pending) { const p = await freePath(fs, res.pending.path); await fs.write(p, res.pending.md); report.pending.push(p); }
+      if (res.status === 'error' || res.status === 'readonly') { report.errors.push({ path: c.path, error: res.error || res.status }); continue; }
+      if (res.status === 'deleted' || (c.deleted && res.status === 'unchanged')) { const gone = files[c.key]?.path || c.key; delete files[c.key]; report.pushed.push({ path: gone, status: 'deleted' }); continue; }
+      if (res.status === 'kept') continue;
+      if (c.key && res.was) delete files[c.key];
+      if (c.key && res.id && `${c.kind}:${res.id}` !== c.key) delete files[c.key];
+      if (!res.path || !res.md) continue;
+      // Lo que devuelve el servidor es la versión buena: misma ruta y misma huella que verá la próxima bajada.
+      let at = c.path;
+      if (res.path !== c.path && (await fs.read(res.path)) === null) { await fs.rename(c.path, res.path); at = res.path; report.renamed.push({ from: c.path, to: res.path }); }
+      if ((await fs.read(at)) !== res.md) await fs.write(at, res.md);
+      files[`${c.kind}:${res.id}`] = { h: res.h, path: at };
+      report.pushed.push({ path: at, status: res.status });
+    }
+  }
+}
+
 // ── Bajada ────────────────────────────────────────────────────────────────────────────────────────────────────
 // state = { rev, files: { 'note:n7': { h, path }, 'source:s2': …, 'project:p1': … } }: lo último que se bajó.
 // Un fichero está «editado en local» si su huella ya no es la que se bajó. Esos no se tocan: ni se pisan, ni se
 // mueven, ni se borran. Mientras quede alguno sin bajar, la revisión no avanza, para volver a intentarlo.
-const KINDS = [['notes', 'note'], ['sources', 'source'], ['projects', 'project']];
+const KINDS = [['notes', 'note'], ['sources', 'source'], ['projects', 'project'], ['terms', 'term']];
 const keyOf = (kind, id) => `${kind}:${id}`;
 
 async function localState(fs, path, known) {
@@ -102,13 +180,20 @@ async function localState(fs, path, known) {
   return { exists: true, text, h, edited: known ? h !== known.h : true };
 }
 
-export async function syncOnce({ http, server, auth, onTokens, fs, state = {} }) {
+export async function syncOnce({ http, server, auth, onTokens, fs, state = {}, push = true }) {
   const prev = { rev: state.rev || null, files: { ...(state.files || {}) } };
   const call = (req) => authed(http, server, auth, req, onTokens);
   const base = trimSlash(server);
+  const report = { written: [], renamed: [], removed: [], kept: [], pushed: [], pending: [], errors: [], held: [], same: false };
+  if (push) {
+    await pushLocal({ call, base, fs, files: prev.files, report });
+    if (report.pushed.length) prev.rev = null;   // algo cambió en el servidor: índice completo
+  }
+  // Notas que desaparecieron de golpe y no se han borrado en el servidor: se olvidan para volver a bajarlas.
+  for (const p of report.held) for (const [k, f] of Object.entries(prev.files)) if (f.path === p) delete prev.files[k];
+  if (report.held.length) prev.rev = null;
   const idx = await call({ url: `${base}/mcp/sync${prev.rev ? `?rev=${encodeURIComponent(prev.rev)}` : ''}`, method: 'GET' });
-  const report = { written: [], renamed: [], removed: [], kept: [], same: false };
-  if (idx.same) return { state: prev, report: { ...report, same: true } };
+  if (idx.same) return { state: prev, report: { ...report, same: !report.pushed.length } };
 
   const files = { ...prev.files };
   const remote = new Map();
@@ -126,7 +211,7 @@ export async function syncOnce({ http, server, auth, onTokens, fs, state = {} })
   }
 
   // Lo que hay que bajar: nuevo, con otra huella, en otra ruta o que falta en el vault.
-  const want = { notes: [], sources: [], projects: [] };
+  const want = Object.fromEntries(KINDS.map(([list]) => [list, []]));
   for (const [key, e] of remote) {
     const known = prev.files[key];
     if (known && known.h === e.h && known.path === e.path && (await fs.read(e.path)) !== null) continue;

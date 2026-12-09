@@ -2,7 +2,7 @@
 
 Brings the memory your AI keeps in [MemoryBrain](https://memorybrain.ai/) into your vault as plain Markdown files, so you can read and check it where you already work. ChatGPT, Claude and your phone keep using the same memory through MemoryBrain's remote MCP server.
 
-> **Version 0.1 is read-only.** The `MemoryBrain/` folder is filled from your memory. If you edit a file there, the plugin never overwrites it, but your edits don't go back to MemoryBrain yet. Two-way sync comes in 0.2.
+> **Two-way sync (0.2).** Edits in `MemoryBrain/Notas/` and `MemoryBrain/Proyectos/` go back to MemoryBrain a few seconds after you stop typing: editing a note, renaming it (changes its title), writing a new one, deleting it, ticking or adding a task in a project. If a note changed in both places, your version wins and the server's copy goes to `MemoryBrain/Pendientes/`. If many notes disappear at once, they are not deleted from your memory: they are downloaded again. `MemoryBrain/Fuentes/` and `MemoryBrain/Términos/` are read-only. Each note links to its source, to the notes extracted with it and to the pages of the terms it shares with other notes; each project lists its related notes, so the graph view shows how your memory connects.
 
 ## What you get
 

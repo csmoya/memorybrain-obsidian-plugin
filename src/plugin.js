@@ -14,9 +14,12 @@ const T = {
     loginOk: 'MemoryBrain conectado. Bajando tu memoria…', loginFail: 'No se pudo conectar con MemoryBrain',
     needLogin: 'MemoryBrain: conecta tu cuenta en los ajustes del plugin.', expired: 'MemoryBrain: la sesión caducó. Vuelve a conectar en los ajustes.',
     same: 'MemoryBrain: sin cambios.', failed: 'MemoryBrain: no se pudo sincronizar',
-    done: (r) => `MemoryBrain: ${r.written.length} actualizados, ${r.renamed.length} movidos, ${r.removed.length} borrados.`,
-    kept: (n) => `${n} con cambios tuyos, sin tocar (en esta versión los cambios no vuelven al servidor).`,
-    readOnly: 'Versión de solo lectura: la carpeta MemoryBrain/ se rellena desde tu memoria. Lo que edites ahí no se pisa, pero todavía no vuelve al servidor.',
+    done: (r) => `MemoryBrain: ${r.pushed.length} subidos, ${r.written.length} bajados, ${r.renamed.length} movidos, ${r.removed.length} borrados.`,
+    kept: (n) => `${n} sin sincronizar: fuentes editadas (son de solo lectura) o ficheros que no se pudieron subir.`,
+    pending: (n) => `${n} con cambios en los dos sitios: ganó tu versión y la del servidor está en MemoryBrain/Pendientes/.`,
+    held: (n) => `Han desaparecido ${n} notas de golpe: no se borran en tu memoria y se vuelven a bajar. Para borrar muchas a la vez, pídeselo al chat.`,
+    errors: (e) => `No se pudo subir: ${e.map((x) => `${x.path.split('/').pop()} (${x.error})`).slice(0, 3).join('; ')}`,
+    readOnly: 'La carpeta MemoryBrain/ es tu memoria en Markdown. Lo que edites en Notas/ y Proyectos/ vuelve a MemoryBrain; si algo cambió en los dos sitios, gana tu versión y la otra queda en Pendientes/. Fuentes/ y Términos/ son de solo lectura.',
   },
   en: {
     connect: 'Connect to MemoryBrain', connected: 'Connected', disconnected: 'Not connected', disconnect: 'Disconnect',
@@ -27,9 +30,12 @@ const T = {
     loginOk: 'MemoryBrain connected. Downloading your memory…', loginFail: 'Could not connect to MemoryBrain',
     needLogin: 'MemoryBrain: connect your account in the plugin settings.', expired: 'MemoryBrain: your session expired. Connect again in the settings.',
     same: 'MemoryBrain: no changes.', failed: 'MemoryBrain: sync failed',
-    done: (r) => `MemoryBrain: ${r.written.length} updated, ${r.renamed.length} moved, ${r.removed.length} deleted.`,
-    kept: (n) => `${n} with your edits, left untouched (edits do not go back to the server in this version).`,
-    readOnly: 'Read-only version: the MemoryBrain/ folder is filled from your memory. Your edits there are never overwritten, but they do not go back to the server yet.',
+    done: (r) => `MemoryBrain: ${r.pushed.length} sent, ${r.written.length} received, ${r.renamed.length} moved, ${r.removed.length} deleted.`,
+    kept: (n) => `${n} not synced: edited sources (they are read-only) or files that could not be sent.`,
+    pending: (n) => `${n} changed in both places: your version won and the server's is in MemoryBrain/Pendientes/.`,
+    held: (n) => `${n} notes disappeared at once: they are not deleted from your memory and are downloaded again. To delete many at once, ask the chat.`,
+    errors: (e) => `Could not send: ${e.map((x) => `${x.path.split('/').pop()} (${x.error})`).slice(0, 3).join('; ')}`,
+    readOnly: 'The MemoryBrain/ folder is your memory in Markdown. Edits in Notas/ and Proyectos/ go back to MemoryBrain; if something changed in both places, your version wins and the other goes to Pendientes/. Fuentes/ and Términos/ are read-only.',
   },
 };
 const t = () => T[String(moment?.locale?.() || 'en').startsWith('es') ? 'es' : 'en'];
@@ -50,11 +56,28 @@ class MemoryBrainPlugin extends Plugin {
     this.addSettingTab(new MemoryBrainSettings(this.app, this));
     this.addCommand({ id: 'sync-now', name: t().syncNow, callback: () => this.sync({ manual: true }) });
     this.registerObsidianProtocolHandler('memorybrain-auth', (params) => this.completeLogin(params));
-    this.app.workspace.onLayoutReady(() => { if (this.data.auth) this.sync({ manual: false }); });
+    this.app.workspace.onLayoutReady(() => {
+      if (this.data.auth) this.sync({ manual: false });
+      // Lo que se edita en MemoryBrain/ sube a los pocos segundos de dejar de escribir. Lo que escribe el propio
+      // plugin también dispara eventos: mientras sincroniza se ignoran.
+      const touch = (file, old) => { if (!this.running && [file?.path, old].some((p) => String(p || '').startsWith('MemoryBrain/'))) this.soon(); };
+      this.registerEvent(this.app.vault.on('modify', (f) => touch(f)));
+      this.registerEvent(this.app.vault.on('create', (f) => touch(f)));
+      this.registerEvent(this.app.vault.on('delete', (f) => touch(f)));
+      this.registerEvent(this.app.vault.on('rename', (f, old) => touch(f, old)));
+    });
     this.schedule();
   }
 
   async save() { await this.saveData(this.data); }
+
+  soon() {
+    if (!this.data.auth?.tokens) return;
+    if (this.debounce) window.clearTimeout(this.debounce);
+    this.debounce = window.setTimeout(() => { this.debounce = null; this.sync({ manual: false }); }, 8000);
+  }
+
+  onunload() { if (this.debounce) window.clearTimeout(this.debounce); }
 
   schedule() {
     if (this.timer) window.clearInterval(this.timer);
@@ -121,6 +144,7 @@ class MemoryBrainPlugin extends Plugin {
       },
       rename: async (from, to) => { const f = file(from); if (!f) return; await ensureDir(to); await this.app.fileManager.renameFile(f, inside(to)); },
       remove: async (p) => { const f = file(p); if (f) await this.app.fileManager.trashFile(f); },
+      list: async (dir) => { const d = `${inside(dir)}/`; return vault.getMarkdownFiles().map((f) => f.path).filter((p) => p.startsWith(d)); },
     };
   }
 
@@ -136,10 +160,13 @@ class MemoryBrainPlugin extends Plugin {
       this.data.sync = state;
       this.data.lastSync = new Date().toISOString();
       await this.save();
-      const changed = report.written.length + report.renamed.length + report.removed.length;
+      const changed = report.written.length + report.renamed.length + report.removed.length + report.pushed.length;
       if (report.same || !changed) { if (manual) new Notice(t().same); }
       else new Notice(t().done(report));
-      if (report.kept.length && (manual || changed)) new Notice(t().kept(report.kept.length));
+      if (report.pending.length) new Notice(t().pending(report.pending.length), 10000);
+      if (report.held.length) new Notice(t().held(report.held.length), 15000);
+      if (report.errors.length) new Notice(t().errors(report.errors), 10000);
+      if (report.kept.length && manual) new Notice(t().kept(report.kept.length));
     } catch (e) {
       if (e.code === 'unauthorized') { this.data.auth.tokens = null; await this.save(); new Notice(t().expired); }
       else if (manual) new Notice(`${t().failed}: ${e.message}`);

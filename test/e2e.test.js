@@ -61,7 +61,7 @@ async function browser(a, url, email) {
 
 function vault() {
   const m = new Map();
-  return { m, read: async (p) => (m.has(p) ? m.get(p) : null), write: async (p, x) => { m.set(p, x); }, rename: async (x, y) => { m.set(y, m.get(x)); m.delete(x); }, remove: async (p) => { m.delete(p); } };
+  return { m, read: async (p) => (m.has(p) ? m.get(p) : null), write: async (p, x) => { m.set(p, x); }, rename: async (x, y) => { m.set(y, m.get(x)); m.delete(x); }, remove: async (p) => { m.delete(p); }, list: async (d) => [...m.keys()].filter((k) => k.startsWith(`${d}/`)) };
 }
 
 test('el plugin se conecta, baja la memoria a MemoryBrain/ y recoge lo que guarda un agente después', async () => {
@@ -92,9 +92,13 @@ test('el plugin se conecta, baja la memoria a MemoryBrain/ y recoge lo que guard
   // Llega otra nota; la próxima pasada la baja y deja la primera como estaba.
   await a.http({ url: `${ORIGIN}/mcp/sync/push`, method: 'POST', headers: { authorization: `Bearer ${auth.tokens.access}`, 'content-type': 'application/json' },
     body: JSON.stringify({ changes: [{ path: 'MemoryBrain/Notas/Escribir antes de hablar ordena la reunión.md', md: 'Escribir el orden del día antes de hablar ordena la reunión entera.\n' }] }) });
+  const first = fs.m.get('MemoryBrain/Notas/Las reuniones cortas deciden más.md');
   const r3 = await syncOnce({ http: a.http, server: ORIGIN, auth, fs, state: r2.state });
   assert.ok(fs.m.has('MemoryBrain/Notas/Escribir antes de hablar ordena la reunión.md'));
-  assert.ok(!r3.report.written.includes('MemoryBrain/Notas/Las reuniones cortas deciden más.md'));
+  // La primera solo cambia si ahora comparte un término con la nueva (su término pasa a ser un enlace a Términos/).
+  const now = fs.m.get('MemoryBrain/Notas/Las reuniones cortas deciden más.md');
+  const plain = (t) => t.replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, '$1');
+  assert.equal(plain(now), plain(first), 'solo cambian los enlaces');
 });
 
 test('sin token, o con uno de otra persona, el plugin no ve nada ajeno', async () => {
@@ -114,4 +118,126 @@ test('sin token, o con uno de otra persona, el plugin no ve nada ajeno', async (
   await syncOnce({ http: a.http, server: ORIGIN, auth: luis, fs });
   assert.equal([...fs.m.keys()].length, 0);
   await assert.rejects(syncOnce({ http: a.http, server: ORIGIN, auth: { clientId: 'x', tokens: { access: 'falso', refresh: null } }, fs: vault() }), (e) => e.code === 'unauthorized');
+});
+
+// ── Ida y vuelta (0.2) ────────────────────────────────────────────────────────────────────────────────────────
+async function connected(email = 'carmen@example.com') {
+  const a = app();
+  await addAccount(a.env.SPIKE, { email });
+  const clientId = await registerClient(a.http, ORIGIN);
+  const { verifier, state, url } = await startLogin(ORIGIN, clientId);
+  const auth = { clientId, tokens: await finishLogin(a.http, ORIGIN, { clientId, pending: { verifier, state }, params: await browser(a, url, email) }) };
+  const push = (changes) => a.http({ url: `${ORIGIN}/mcp/sync/push`, method: 'POST', headers: { authorization: `Bearer ${auth.tokens.access}`, 'content-type': 'application/json' }, body: JSON.stringify({ changes }) });
+  const mcp = (name, args) => a.http({ url: `${ORIGIN}/mcp`, method: 'POST', headers: { authorization: `Bearer ${auth.tokens.access}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
+  const run = (fs, st) => syncOnce({ http: a.http, server: ORIGIN, auth, fs, state: st });
+  // Lo que hay en el servidor, visto desde un vault limpio.
+  const server = async () => { const fs = vault(); await syncOnce({ http: a.http, server: ORIGIN, auth, fs, push: false }); return fs.m; };
+  return { a, auth, push, mcp, run, server };
+}
+const NOTA = (t) => `${t}\n`;
+
+test('lo editado en Obsidian vuelve: cuerpo, «Lo que añado yo», renombrar, nota nueva y borrar', async () => {
+  const c = await connected();
+  await c.push([{ path: 'MemoryBrain/Notas/Las reuniones cortas deciden más.md', md: NOTA('Una reunión de quince minutos obliga a llegar con la decisión preparada.') },
+    { path: 'MemoryBrain/Notas/Escribir antes de hablar.md', md: NOTA('Escribir el orden del día antes de hablar ordena la reunión entera.') }]);
+  const fs = vault();
+  let { state } = await c.run(fs);
+  const A = 'MemoryBrain/Notas/Las reuniones cortas deciden más.md', B = 'MemoryBrain/Notas/Escribir antes de hablar.md';
+  // Edición: «Lo que añado yo».
+  fs.m.set(A, `${fs.m.get(A)}\n## Lo que añado yo\nEn mi equipo funcionó con un límite de 15 minutos.\n`);
+  let r = await c.run(fs, state); state = r.state;
+  assert.deepEqual(r.report.pushed.map((x) => x.status), ['updated']);
+  assert.match((await c.server()).get(A), /## Lo que añado yo\nEn mi equipo funcionó/);
+  // Lo que queda en el vault es lo que tiene el servidor: la siguiente pasada no sube ni baja nada.
+  r = await c.run(fs, state); state = r.state;
+  assert.equal(r.report.pushed.length, 0);
+  assert.equal(r.report.written.length, 0);
+  // Renombrar el fichero cambia el título.
+  fs.m.set('MemoryBrain/Notas/El orden del día escrito ordena la reunión.md', fs.m.get(B)); fs.m.delete(B);
+  r = await c.run(fs, state); state = r.state;
+  let srv = await c.server();
+  assert.ok(srv.has('MemoryBrain/Notas/El orden del día escrito ordena la reunión.md'));
+  assert.ok(!srv.has(B));
+  assert.ok(!fs.m.has(B));
+  // Nota nueva escrita a mano, sin frontmatter: entra y el fichero recibe su id.
+  const N = 'MemoryBrain/Notas/Decidir por escrito evita reabrir.md';
+  fs.m.set(N, NOTA('Lo que se decide por escrito no se vuelve a discutir en la reunión siguiente.'));
+  r = await c.run(fs, state); state = r.state;
+  assert.ok(r.report.pushed.some((x) => x.status === 'created'));
+  assert.match(fs.m.get(N), /^---\nid: n\d+/);
+  assert.ok((await c.server()).has(N));
+  // Borrar el fichero borra la nota.
+  fs.m.delete(N);
+  r = await c.run(fs, state); state = r.state;
+  assert.ok(r.report.pushed.some((x) => x.status === 'deleted'));
+  assert.ok(!(await c.server()).has(N));
+  assert.ok(!fs.m.has(N), 'no vuelve a bajar');
+});
+
+test('si una nota cambió en los dos sitios, gana el vault y la del servidor queda en Pendientes/', async () => {
+  const c = await connected();
+  await c.push([{ path: 'MemoryBrain/Notas/Las reuniones cortas deciden más.md', md: NOTA('Una reunión de quince minutos obliga a llegar con la decisión preparada.') }]);
+  const fs = vault();
+  let { state } = await c.run(fs);
+  const A = 'MemoryBrain/Notas/Las reuniones cortas deciden más.md';
+  // Otro dispositivo (o un agente) cambia la nota en el servidor.
+  const other = vault(); const o = await c.run(other);
+  other.m.set(A, `${other.m.get(A)}\n## Lo que añado yo\nDesde el móvil.\n`);
+  await c.run(other, o.state);
+  // Y aquí también se edita.
+  fs.m.set(A, `${fs.m.get(A)}\n## Lo que añado yo\nDesde el portátil.\n`);
+  const r = await c.run(fs, state);
+  assert.equal(r.report.pending.length, 1);
+  assert.match(r.report.pending[0], /^MemoryBrain\/Pendientes\/Las reuniones cortas deciden más \(servidor /);
+  assert.match(fs.m.get(r.report.pending[0]), /Desde el móvil/);
+  assert.match((await c.server()).get(A), /Desde el portátil/);
+});
+
+test('un proyecto: marcar una casilla y añadir una tarea en Obsidian llega al proyecto', async () => {
+  const c = await connected();
+  const res = await c.mcp('update_project', { title: 'Mudanza', next: 'Llamar a la inmobiliaria', add_tasks: [{ text: 'Pedir presupuesto de la mudanza' }] });
+  assert.equal(res.status, 200);
+  const fs = vault();
+  let { state } = await c.run(fs);
+  const P = 'MemoryBrain/Proyectos/Mudanza.md';
+  assert.ok(fs.m.has(P), [...fs.m.keys()].join(', '));
+  fs.m.set(P, fs.m.get(P).replace('- [ ] Pedir presupuesto de la mudanza', '- [x] Pedir presupuesto de la mudanza').replace('## Tareas\n', '## Tareas\n- [ ] Contratar el seguro de hogar\n'));
+  const r = await c.run(fs, state); state = r.state;
+  assert.deepEqual(r.report.pushed.map((x) => x.status), ['updated']);
+  const srv = (await c.server()).get(P);
+  assert.match(srv, /- \[x\] Pedir presupuesto de la mudanza \^t1/);
+  assert.match(srv, /- \[ \] Contratar el seguro de hogar \^t2/);
+  assert.equal(fs.m.get(P), srv);
+  // Una fuente editada no se sube.
+  const fuente = [...fs.m.keys()].find((k) => k.startsWith('MemoryBrain/Fuentes/'));
+  if (fuente) { fs.m.set(fuente, `${fs.m.get(fuente)}\nAñadido a mano.\n`); const r2 = await c.run(fs, state); assert.equal(r2.report.pushed.length, 0); }
+});
+
+test('si desaparecen muchas notas de golpe no se borran: se vuelven a bajar', async () => {
+  const c = await connected();
+  await c.push(Array.from({ length: 8 }, (_, i) => ({ path: `MemoryBrain/Notas/Idea número ${i + 1} sobre reuniones.md`, md: NOTA(`La idea número ${i + 1} dice algo distinto sobre cómo preparar reuniones.`) })));
+  const fs = vault();
+  const { state } = await c.run(fs);
+  for (let i = 1; i <= 7; i++) fs.m.delete(`MemoryBrain/Notas/Idea número ${i} sobre reuniones.md`);
+  const r = await c.run(fs, state);
+  assert.equal(r.report.held.length, 7);
+  assert.equal(r.report.pushed.length, 0);
+  assert.equal([...(await c.server()).keys()].filter((k) => k.startsWith('MemoryBrain/Notas/')).length, 8);
+  assert.equal([...fs.m.keys()].filter((k) => k.startsWith('MemoryBrain/Notas/')).length, 8, 'vuelven al vault');
+});
+
+test('Términos/ baja como solo lectura y las notas enlazan a su página', async () => {
+  const c = await connected();
+  await c.push([{ path: 'MemoryBrain/Notas/Las reuniones cortas deciden más.md', md: '---\nterms: ["reuniones", "tiempo"]\n---\nUna reunión de quince minutos obliga a llegar con la decisión preparada.\n' },
+    { path: 'MemoryBrain/Notas/Escribir antes de hablar.md', md: '---\nterms: ["reuniones", "escritura"]\n---\nEscribir el orden del día antes de hablar ordena la reunión entera.\n' }]);
+  const fs = vault();
+  let { state } = await c.run(fs);
+  const T = 'MemoryBrain/Términos/reuniones.md';
+  assert.ok(fs.m.has(T), [...fs.m.keys()].join(', '));
+  assert.match(fs.m.get('MemoryBrain/Notas/Escribir antes de hablar.md'), /terms: \["\[\[reuniones\]\]", "escritura"\]/);
+  fs.m.set(T, `${fs.m.get(T)}\nAñadido a mano.\n`);
+  const r = await c.run(fs, state);
+  assert.equal(r.report.pushed.length, 0);
+  assert.match(fs.m.get(T), /Añadido a mano/, 'no se pisa');
 });

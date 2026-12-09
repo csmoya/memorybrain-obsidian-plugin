@@ -9,12 +9,21 @@
 //   http({ url, method, headers, body })  → { status, data }   (requestUrl en Obsidian; el worker en los tests)
 //   fs.read(path) → string | null · fs.write(path, text) · fs.rename(from, to) · fs.remove(path)
 //
-// Versión 0.1: solo lectura. El servidor manda, salvo en una cosa: un fichero que el usuario ha editado en el vault
-// no se pisa nunca. Se deja como está y se avisa; la ida y vuelta de esas ediciones llega en la 0.2.
+// Versión 0.2: ida y vuelta. Cada pasada sube primero lo cambiado en el vault (notas editadas, renombradas, nuevas
+// en MemoryBrain/Notas/ y borradas; proyectos editados) y después baja lo cambiado en el servidor. Si una nota cambió
+// en los dos sitios, gana el vault y la versión del servidor queda en MemoryBrain/Pendientes/. Las fuentes son de
+// solo lectura: una fuente editada no se sube ni se pisa. Un fichero que no se pudo subir tampoco se pisa.
+//
+// fs, además: fs.list(dir) → rutas .md bajo dir.
 
 const REDIRECT = 'obsidian://memorybrain-auth';
 const CLIENT_NAME = 'MemoryBrain para Obsidian';
 const MAX_PULL = 200;
+const MAX_PUSH = 100;
+const DIR = 'MemoryBrain';
+// Si desaparecen de golpe muchas notas (otro dispositivo a medio sincronizar, una carpeta movida), no se borran en el
+// servidor: se vuelven a bajar y se avisa. Borrar más de esto a la vez se hace desde el chat.
+const MASS_DELETE = { count: 5, share: 0.1 };
 
 // ── Utilidades ────────────────────────────────────────────────────────────────────────────────────────────────
 const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -91,11 +100,80 @@ async function authed(http, server, auth, req, onTokens) {
   return r.data;
 }
 
+// ── Subida ────────────────────────────────────────────────────────────────────────────────────────────────────
+const idInFrontmatter = (text) => (String(text).match(/^---\r?\n[\s\S]*?^id:\s*["']?([A-Za-z0-9_-]+)["']?\s*$/m) || [])[1] || null;
+const kindOfKey = (key) => key.split(':')[0];
+const idOfKey = (key) => key.slice(key.indexOf(':') + 1);
+
+// Qué ha cambiado en el vault desde la última pasada, contra las huellas guardadas.
+async function localChanges(fs, files) {
+  const changes = [], missing = [];
+  const known = new Set(Object.values(files).map((f) => f.path));
+  for (const [key, k] of Object.entries(files)) {
+    const kind = kindOfKey(key);
+    if (kind === 'source' || kind === 'term') continue;    // solo lectura
+    const text = await fs.read(k.path);
+    if (text === null || text === undefined) { if (kind === 'note') missing.push(key); continue; }  // un proyecto que falta se vuelve a bajar
+    if ((await sha16(text)) !== k.h) changes.push({ key, kind, id: idOfKey(key), base: k.h, path: k.path, md: text });
+  }
+  for (const path of (await fs.list(`${DIR}/Notas`)) || []) {
+    if (known.has(path) || !path.endsWith('.md')) continue;
+    const text = await fs.read(path);
+    if (text === null || !text.trim()) continue;
+    const id = idInFrontmatter(text);
+    const at = id ? missing.indexOf(`note:${id}`) : -1;
+    if (at >= 0) {                                          // la misma nota con otro nombre: renombrada
+      const key = missing.splice(at, 1)[0];
+      changes.push({ key, kind: 'note', id, base: files[key].h, path, md: text });
+    } else changes.push({ key: null, kind: 'note', id: null, path, md: text });   // nueva (o copia de otra)
+  }
+  const notes = Object.keys(files).filter((k) => kindOfKey(k) === 'note').length;
+  const held = missing.length > MASS_DELETE.count && missing.length > notes * MASS_DELETE.share;
+  if (!held) for (const key of missing) changes.push({ key, kind: 'note', id: idOfKey(key), base: files[key].h, deleted: true });
+  return { changes, held: held ? missing.map((k) => files[k].path) : [] };
+}
+
+const wire = (c) => (c.kind === 'project' ? { kind: 'project', id: c.id, base: c.base, path: c.path, md: c.md }
+  : c.deleted ? { id: c.id, base: c.base, deleted: true }
+    : c.id ? { id: c.id, base: c.base, path: c.path, md: c.md } : { path: c.path, md: c.md });
+
+async function freePath(fs, path) {
+  if ((await fs.read(path)) === null) return path;
+  for (let i = 2; i < 100; i++) { const p = path.replace(/\.md$/, ` ${i}.md`); if ((await fs.read(p)) === null) return p; }
+  return path.replace(/\.md$/, ` ${Date.now()}.md`);
+}
+
+async function pushLocal({ call, base, fs, files, report }) {
+  const { changes, held } = await localChanges(fs, files);
+  report.held = held;
+  for (let i = 0; i < changes.length; i += MAX_PUSH) {
+    const batch = changes.slice(i, i + MAX_PUSH);
+    const r = await call({ url: `${base}/mcp/sync/push`, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ changes: batch.map(wire) }) });
+    for (const res of r.results || []) {
+      const c = batch[res.i];
+      if (!c) continue;
+      if (res.pending) { const p = await freePath(fs, res.pending.path); await fs.write(p, res.pending.md); report.pending.push(p); }
+      if (res.status === 'error' || res.status === 'readonly') { report.errors.push({ path: c.path, error: res.error || res.status }); continue; }
+      if (res.status === 'deleted' || (c.deleted && res.status === 'unchanged')) { const gone = files[c.key]?.path || c.key; delete files[c.key]; report.pushed.push({ path: gone, status: 'deleted' }); continue; }
+      if (res.status === 'kept') continue;
+      if (c.key && res.was) delete files[c.key];
+      if (c.key && res.id && `${c.kind}:${res.id}` !== c.key) delete files[c.key];
+      if (!res.path || !res.md) continue;
+      // Lo que devuelve el servidor es la versión buena: misma ruta y misma huella que verá la próxima bajada.
+      let at = c.path;
+      if (res.path !== c.path && (await fs.read(res.path)) === null) { await fs.rename(c.path, res.path); at = res.path; report.renamed.push({ from: c.path, to: res.path }); }
+      if ((await fs.read(at)) !== res.md) await fs.write(at, res.md);
+      files[`${c.kind}:${res.id}`] = { h: res.h, path: at };
+      report.pushed.push({ path: at, status: res.status });
+    }
+  }
+}
+
 // ── Bajada ────────────────────────────────────────────────────────────────────────────────────────────────────
 // state = { rev, files: { 'note:n7': { h, path }, 'source:s2': …, 'project:p1': … } }: lo último que se bajó.
 // Un fichero está «editado en local» si su huella ya no es la que se bajó. Esos no se tocan: ni se pisan, ni se
 // mueven, ni se borran. Mientras quede alguno sin bajar, la revisión no avanza, para volver a intentarlo.
-const KINDS = [['notes', 'note'], ['sources', 'source'], ['projects', 'project']];
+const KINDS = [['notes', 'note'], ['sources', 'source'], ['projects', 'project'], ['terms', 'term']];
 const keyOf = (kind, id) => `${kind}:${id}`;
 
 async function localState(fs, path, known) {
@@ -105,13 +183,20 @@ async function localState(fs, path, known) {
   return { exists: true, text, h, edited: known ? h !== known.h : true };
 }
 
-async function syncOnce({ http, server, auth, onTokens, fs, state = {} }) {
+async function syncOnce({ http, server, auth, onTokens, fs, state = {}, push = true }) {
   const prev = { rev: state.rev || null, files: { ...(state.files || {}) } };
   const call = (req) => authed(http, server, auth, req, onTokens);
   const base = trimSlash(server);
+  const report = { written: [], renamed: [], removed: [], kept: [], pushed: [], pending: [], errors: [], held: [], same: false };
+  if (push) {
+    await pushLocal({ call, base, fs, files: prev.files, report });
+    if (report.pushed.length) prev.rev = null;   // algo cambió en el servidor: índice completo
+  }
+  // Notas que desaparecieron de golpe y no se han borrado en el servidor: se olvidan para volver a bajarlas.
+  for (const p of report.held) for (const [k, f] of Object.entries(prev.files)) if (f.path === p) delete prev.files[k];
+  if (report.held.length) prev.rev = null;
   const idx = await call({ url: `${base}/mcp/sync${prev.rev ? `?rev=${encodeURIComponent(prev.rev)}` : ''}`, method: 'GET' });
-  const report = { written: [], renamed: [], removed: [], kept: [], same: false };
-  if (idx.same) return { state: prev, report: { ...report, same: true } };
+  if (idx.same) return { state: prev, report: { ...report, same: !report.pushed.length } };
 
   const files = { ...prev.files };
   const remote = new Map();
@@ -129,7 +214,7 @@ async function syncOnce({ http, server, auth, onTokens, fs, state = {} }) {
   }
 
   // Lo que hay que bajar: nuevo, con otra huella, en otra ruta o que falta en el vault.
-  const want = { notes: [], sources: [], projects: [] };
+  const want = Object.fromEntries(KINDS.map(([list]) => [list, []]));
   for (const [key, e] of remote) {
     const known = prev.files[key];
     if (known && known.h === e.h && known.path === e.path && (await fs.read(e.path)) !== null) continue;
@@ -183,9 +268,12 @@ const T = {
     loginOk: 'MemoryBrain conectado. Bajando tu memoria…', loginFail: 'No se pudo conectar con MemoryBrain',
     needLogin: 'MemoryBrain: conecta tu cuenta en los ajustes del plugin.', expired: 'MemoryBrain: la sesión caducó. Vuelve a conectar en los ajustes.',
     same: 'MemoryBrain: sin cambios.', failed: 'MemoryBrain: no se pudo sincronizar',
-    done: (r) => `MemoryBrain: ${r.written.length} actualizados, ${r.renamed.length} movidos, ${r.removed.length} borrados.`,
-    kept: (n) => `${n} con cambios tuyos, sin tocar (en esta versión los cambios no vuelven al servidor).`,
-    readOnly: 'Versión de solo lectura: la carpeta MemoryBrain/ se rellena desde tu memoria. Lo que edites ahí no se pisa, pero todavía no vuelve al servidor.',
+    done: (r) => `MemoryBrain: ${r.pushed.length} subidos, ${r.written.length} bajados, ${r.renamed.length} movidos, ${r.removed.length} borrados.`,
+    kept: (n) => `${n} sin sincronizar: fuentes editadas (son de solo lectura) o ficheros que no se pudieron subir.`,
+    pending: (n) => `${n} con cambios en los dos sitios: ganó tu versión y la del servidor está en MemoryBrain/Pendientes/.`,
+    held: (n) => `Han desaparecido ${n} notas de golpe: no se borran en tu memoria y se vuelven a bajar. Para borrar muchas a la vez, pídeselo al chat.`,
+    errors: (e) => `No se pudo subir: ${e.map((x) => `${x.path.split('/').pop()} (${x.error})`).slice(0, 3).join('; ')}`,
+    readOnly: 'La carpeta MemoryBrain/ es tu memoria en Markdown. Lo que edites en Notas/ y Proyectos/ vuelve a MemoryBrain; si algo cambió en los dos sitios, gana tu versión y la otra queda en Pendientes/. Fuentes/ y Términos/ son de solo lectura.',
   },
   en: {
     connect: 'Connect to MemoryBrain', connected: 'Connected', disconnected: 'Not connected', disconnect: 'Disconnect',
@@ -196,9 +284,12 @@ const T = {
     loginOk: 'MemoryBrain connected. Downloading your memory…', loginFail: 'Could not connect to MemoryBrain',
     needLogin: 'MemoryBrain: connect your account in the plugin settings.', expired: 'MemoryBrain: your session expired. Connect again in the settings.',
     same: 'MemoryBrain: no changes.', failed: 'MemoryBrain: sync failed',
-    done: (r) => `MemoryBrain: ${r.written.length} updated, ${r.renamed.length} moved, ${r.removed.length} deleted.`,
-    kept: (n) => `${n} with your edits, left untouched (edits do not go back to the server in this version).`,
-    readOnly: 'Read-only version: the MemoryBrain/ folder is filled from your memory. Your edits there are never overwritten, but they do not go back to the server yet.',
+    done: (r) => `MemoryBrain: ${r.pushed.length} sent, ${r.written.length} received, ${r.renamed.length} moved, ${r.removed.length} deleted.`,
+    kept: (n) => `${n} not synced: edited sources (they are read-only) or files that could not be sent.`,
+    pending: (n) => `${n} changed in both places: your version won and the server's is in MemoryBrain/Pendientes/.`,
+    held: (n) => `${n} notes disappeared at once: they are not deleted from your memory and are downloaded again. To delete many at once, ask the chat.`,
+    errors: (e) => `Could not send: ${e.map((x) => `${x.path.split('/').pop()} (${x.error})`).slice(0, 3).join('; ')}`,
+    readOnly: 'The MemoryBrain/ folder is your memory in Markdown. Edits in Notas/ and Proyectos/ go back to MemoryBrain; if something changed in both places, your version wins and the other goes to Pendientes/. Fuentes/ and Términos/ are read-only.',
   },
 };
 const t = () => T[String(moment?.locale?.() || 'en').startsWith('es') ? 'es' : 'en'];
@@ -219,11 +310,28 @@ class MemoryBrainPlugin extends Plugin {
     this.addSettingTab(new MemoryBrainSettings(this.app, this));
     this.addCommand({ id: 'sync-now', name: t().syncNow, callback: () => this.sync({ manual: true }) });
     this.registerObsidianProtocolHandler('memorybrain-auth', (params) => this.completeLogin(params));
-    this.app.workspace.onLayoutReady(() => { if (this.data.auth) this.sync({ manual: false }); });
+    this.app.workspace.onLayoutReady(() => {
+      if (this.data.auth) this.sync({ manual: false });
+      // Lo que se edita en MemoryBrain/ sube a los pocos segundos de dejar de escribir. Lo que escribe el propio
+      // plugin también dispara eventos: mientras sincroniza se ignoran.
+      const touch = (file, old) => { if (!this.running && [file?.path, old].some((p) => String(p || '').startsWith('MemoryBrain/'))) this.soon(); };
+      this.registerEvent(this.app.vault.on('modify', (f) => touch(f)));
+      this.registerEvent(this.app.vault.on('create', (f) => touch(f)));
+      this.registerEvent(this.app.vault.on('delete', (f) => touch(f)));
+      this.registerEvent(this.app.vault.on('rename', (f, old) => touch(f, old)));
+    });
     this.schedule();
   }
 
   async save() { await this.saveData(this.data); }
+
+  soon() {
+    if (!this.data.auth?.tokens) return;
+    if (this.debounce) window.clearTimeout(this.debounce);
+    this.debounce = window.setTimeout(() => { this.debounce = null; this.sync({ manual: false }); }, 8000);
+  }
+
+  onunload() { if (this.debounce) window.clearTimeout(this.debounce); }
 
   schedule() {
     if (this.timer) window.clearInterval(this.timer);
@@ -290,6 +398,7 @@ class MemoryBrainPlugin extends Plugin {
       },
       rename: async (from, to) => { const f = file(from); if (!f) return; await ensureDir(to); await this.app.fileManager.renameFile(f, inside(to)); },
       remove: async (p) => { const f = file(p); if (f) await this.app.fileManager.trashFile(f); },
+      list: async (dir) => { const d = `${inside(dir)}/`; return vault.getMarkdownFiles().map((f) => f.path).filter((p) => p.startsWith(d)); },
     };
   }
 
@@ -305,10 +414,13 @@ class MemoryBrainPlugin extends Plugin {
       this.data.sync = state;
       this.data.lastSync = new Date().toISOString();
       await this.save();
-      const changed = report.written.length + report.renamed.length + report.removed.length;
+      const changed = report.written.length + report.renamed.length + report.removed.length + report.pushed.length;
       if (report.same || !changed) { if (manual) new Notice(t().same); }
       else new Notice(t().done(report));
-      if (report.kept.length && (manual || changed)) new Notice(t().kept(report.kept.length));
+      if (report.pending.length) new Notice(t().pending(report.pending.length), 10000);
+      if (report.held.length) new Notice(t().held(report.held.length), 15000);
+      if (report.errors.length) new Notice(t().errors(report.errors), 10000);
+      if (report.kept.length && manual) new Notice(t().kept(report.kept.length));
     } catch (e) {
       if (e.code === 'unauthorized') { this.data.auth.tokens = null; await this.save(); new Notice(t().expired); }
       else if (manual) new Notice(`${t().failed}: ${e.message}`);

@@ -29,7 +29,7 @@ function fakeServer(initial = {}) {
 }
 function fakeFs(initial = {}) {
   const m = new Map(Object.entries(initial));
-  return { m, read: async (p) => (m.has(p) ? m.get(p) : null), write: async (p, x) => { m.set(p, x); }, rename: async (a, b) => { m.set(b, m.get(a)); m.delete(a); }, remove: async (p) => { m.delete(p); } };
+  return { m, read: async (p) => (m.has(p) ? m.get(p) : null), write: async (p, x) => { m.set(p, x); }, rename: async (a, b) => { m.set(b, m.get(a)); m.delete(a); }, remove: async (p) => { m.delete(p); }, list: async (d) => [...m.keys()].filter((k) => k.startsWith(`${d}/`)) };
 }
 const auth = () => ({ clientId: 'c1', tokens: { access: 'A1', refresh: 'R1' } });
 const N1 = { id: 'n1', path: 'MemoryBrain/Notas/Una idea.md', md: '---\nid: n1\n---\n\nUna idea con cuerpo.\n' };
@@ -40,13 +40,13 @@ const P1 = { id: 'p1', path: 'MemoryBrain/Proyectos/Mudanza.md', md: '---\nid: p
 test('la primera vez baja notas, fuentes y proyectos; la segunda, con la misma revisión, no pide nada más', async () => {
   const { s, http } = fakeServer({ notes: [N1, N2], sources: [S1], projects: [P1] });
   const fs = fakeFs();
-  const r1 = await syncOnce({ http, server: SERVER, auth: auth(), fs });
+  const r1 = await syncOnce({ push: false, http, server: SERVER, auth: auth(), fs });
   assert.deepEqual([...fs.m.keys()].sort(), [N1.path, N2.path, S1.path, P1.path].sort());
   assert.equal(fs.m.get(N1.path), N1.md);
   assert.equal(r1.state.rev, '1');
   assert.equal(r1.report.written.length, 4);
   const before = s.calls.length;
-  const r2 = await syncOnce({ http, server: SERVER, auth: auth(), fs, state: r1.state });
+  const r2 = await syncOnce({ push: false, http, server: SERVER, auth: auth(), fs, state: r1.state });
   assert.equal(r2.report.same, true);
   assert.equal(s.calls.length, before + 1, 'solo el índice');
 });
@@ -54,16 +54,16 @@ test('la primera vez baja notas, fuentes y proyectos; la segunda, con la misma r
 test('lo que cambia en el servidor se actualiza, lo renombrado se mueve y lo borrado se borra', async () => {
   const { s, http } = fakeServer({ notes: [N1, N2] });
   const fs = fakeFs();
-  const { state } = await syncOnce({ http, server: SERVER, auth: auth(), fs });
+  const { state } = await syncOnce({ push: false, http, server: SERVER, auth: auth(), fs });
   s.notes = [{ ...N1, md: N1.md.replace('Una idea con cuerpo.', 'Una idea con cuerpo, corregida.') }, { ...N2, path: 'MemoryBrain/Notas/Otra idea, renombrada.md' }];
   s.rev = 2;
-  let r = await syncOnce({ http, server: SERVER, auth: auth(), fs, state });
+  let r = await syncOnce({ push: false, http, server: SERVER, auth: auth(), fs, state });
   assert.match(fs.m.get(N1.path), /corregida/);
   assert.equal(fs.m.has(N2.path), false);
   assert.equal(fs.m.get('MemoryBrain/Notas/Otra idea, renombrada.md'), N2.md);
   assert.deepEqual(r.report.renamed, [{ from: N2.path, to: 'MemoryBrain/Notas/Otra idea, renombrada.md' }]);
   s.notes = [s.notes[0]]; s.rev = 3;
-  r = await syncOnce({ http, server: SERVER, auth: auth(), fs, state: r.state });
+  r = await syncOnce({ push: false, http, server: SERVER, auth: auth(), fs, state: r.state });
   assert.deepEqual(r.report.removed, ['MemoryBrain/Notas/Otra idea, renombrada.md']);
   assert.equal(r.state.files['note:n2'], undefined);
 });
@@ -71,12 +71,12 @@ test('lo que cambia en el servidor se actualiza, lo renombrado se mueve y lo bor
 test('una edición tuya no se pisa: ni al cambiar en el servidor, ni al renombrarse, ni al borrarse', async () => {
   const { s, http } = fakeServer({ notes: [N1, N2] });
   const fs = fakeFs();
-  const { state } = await syncOnce({ http, server: SERVER, auth: auth(), fs });
+  const { state } = await syncOnce({ push: false, http, server: SERVER, auth: auth(), fs });
   fs.m.set(N1.path, `${N1.md}\n## Lo que añado yo\nMío.\n`);
   fs.m.set(N2.path, `${N2.md}\nTambién mío.\n`);
   s.notes = [{ ...N1, md: N1.md.replace('cuerpo', 'cuerpo nuevo') }, { ...N2, path: 'MemoryBrain/Notas/N2 renombrada.md' }];
   s.rev = 2;
-  const r = await syncOnce({ http, server: SERVER, auth: auth(), fs, state });
+  const r = await syncOnce({ push: false, http, server: SERVER, auth: auth(), fs, state });
   assert.match(fs.m.get(N1.path), /Mío\./);
   assert.match(fs.m.get(N2.path), /También mío\./);
   assert.equal(fs.m.has('MemoryBrain/Notas/N2 renombrada.md'), false);
@@ -84,7 +84,7 @@ test('una edición tuya no se pisa: ni al cambiar en el servidor, ni al renombra
   assert.equal(r.state.rev, '1', 'la revisión no avanza: se vuelve a intentar en la próxima');
   // Si se borra en el servidor y la tenías editada, se queda.
   s.notes = [s.notes[1]]; s.rev = 3;
-  const r2 = await syncOnce({ http, server: SERVER, auth: auth(), fs, state: r.state });
+  const r2 = await syncOnce({ push: false, http, server: SERVER, auth: auth(), fs, state: r.state });
   assert.match(fs.m.get(N1.path), /Mío\./);
   assert.ok(r2.report.kept.some((k) => k.why === 'edited-removed'));
 });
@@ -92,12 +92,12 @@ test('una edición tuya no se pisa: ni al cambiar en el servidor, ni al renombra
 test('un fichero que ya estaba en MemoryBrain/ y no lo bajó el plugin no se pisa', async () => {
   const { http } = fakeServer({ notes: [N1] });
   const fs = fakeFs({ [N1.path]: 'Una nota que escribí yo antes de instalar el plugin.\n' });
-  const r = await syncOnce({ http, server: SERVER, auth: auth(), fs });
+  const r = await syncOnce({ push: false, http, server: SERVER, auth: auth(), fs });
   assert.equal(fs.m.get(N1.path), 'Una nota que escribí yo antes de instalar el plugin.\n');
   assert.deepEqual(r.report.kept, [{ path: N1.path, why: 'not-ours' }]);
   // Si coincide con lo del servidor, se adopta sin reescribir.
   const fs2 = fakeFs({ [N1.path]: N1.md });
-  const r2 = await syncOnce({ http, server: SERVER, auth: auth(), fs: fs2 });
+  const r2 = await syncOnce({ push: false, http, server: SERVER, auth: auth(), fs: fs2 });
   assert.equal(r2.report.kept.length, 0);
   assert.ok(r2.state.files['note:n1']);
 });
@@ -105,10 +105,10 @@ test('un fichero que ya estaba en MemoryBrain/ y no lo bajó el plugin no se pis
 test('un fichero borrado a mano en el vault vuelve a bajarse', async () => {
   const { http } = fakeServer({ notes: [N1] });
   const fs = fakeFs();
-  const { state } = await syncOnce({ http, server: SERVER, auth: auth(), fs });
+  const { state } = await syncOnce({ push: false, http, server: SERVER, auth: auth(), fs });
   fs.m.delete(N1.path);
   const { s: s2, http: http2 } = fakeServer({ notes: [N1], rev: 2 });
-  await syncOnce({ http: http2, server: SERVER, auth: auth(), fs, state });
+  await syncOnce({ push: false, http: http2, server: SERVER, auth: auth(), fs, state });
   assert.equal(fs.m.get(N1.path), N1.md);
   assert.ok(s2);
 });
