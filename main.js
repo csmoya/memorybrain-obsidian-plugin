@@ -10,8 +10,8 @@
 //   fs.read(path) → string | null · fs.write(path, text) · fs.rename(from, to) · fs.remove(path)
 //
 // Versión 0.2: ida y vuelta. Cada pasada sube primero lo cambiado en el vault (notas editadas, renombradas, nuevas
-// en MemoryBrain/Notas/ y borradas; proyectos editados) y después baja lo cambiado en el servidor. Si una nota cambió
-// en los dos sitios, gana el vault y la versión del servidor queda en MemoryBrain/Pendientes/. Las fuentes son de
+// en MemoryBrain/Literature Notes/ y borradas; proyectos editados) y después baja lo cambiado en el servidor. Si una nota cambió
+// en los dos sitios, gana el vault y la versión del servidor queda en MemoryBrain/Pending/. Las fuentes son de
 // solo lectura: una fuente editada no se sube ni se pisa. Un fichero que no se pudo subir tampoco se pisa.
 //
 // fs, además: fs.list(dir) → rutas .md bajo dir.
@@ -20,6 +20,7 @@ const REDIRECT = 'obsidian://memorybrain-auth';
 const CLIENT_NAME = 'MemoryBrain para Obsidian';
 const MAX_PULL = 200;
 const MAX_PUSH = 100;
+const READ_ONLY = new Set(['source', 'term', 'mentor']);   // Dossiers/, Search Terms/ y Mentors/
 const DIR = 'MemoryBrain';
 // Si desaparecen de golpe muchas notas (otro dispositivo a medio sincronizar, una carpeta movida), no se borran en el
 // servidor: se vuelven a bajar y se avisa. Borrar más de esto a la vez se hace desde el chat.
@@ -101,7 +102,8 @@ async function authed(http, server, auth, req, onTokens) {
 }
 
 // ── Subida ────────────────────────────────────────────────────────────────────────────────────────────────────
-const idInFrontmatter = (text) => (String(text).match(/^---\r?\n[\s\S]*?^id:\s*["']?([A-Za-z0-9_-]+)["']?\s*$/m) || [])[1] || null;
+// mb_id es el nombre desde la 0.3 (frontmatter como un vault de Open Brain); id, el de antes.
+const idInFrontmatter = (text) => (String(text).match(/^---\r?\n[\s\S]*?^(?:mb_)?id:\s*["']?([A-Za-z0-9_-]+)["']?\s*$/m) || [])[1] || null;
 const kindOfKey = (key) => key.split(':')[0];
 const idOfKey = (key) => key.slice(key.indexOf(':') + 1);
 
@@ -111,12 +113,12 @@ async function localChanges(fs, files) {
   const known = new Set(Object.values(files).map((f) => f.path));
   for (const [key, k] of Object.entries(files)) {
     const kind = kindOfKey(key);
-    if (kind === 'source' || kind === 'term') continue;    // solo lectura
+    if (READ_ONLY.has(kind)) continue;                     // solo lectura
     const text = await fs.read(k.path);
     if (text === null || text === undefined) { if (kind === 'note') missing.push(key); continue; }  // un proyecto que falta se vuelve a bajar
     if ((await sha16(text)) !== k.h) changes.push({ key, kind, id: idOfKey(key), base: k.h, path: k.path, md: text });
   }
-  for (const path of (await fs.list(`${DIR}/Notas`)) || []) {
+  for (const path of (await fs.list(`${DIR}/Literature Notes`)) || []) {
     if (known.has(path) || !path.endsWith('.md')) continue;
     const text = await fs.read(path);
     if (text === null || !text.trim()) continue;
@@ -173,7 +175,7 @@ async function pushLocal({ call, base, fs, files, report }) {
 // state = { rev, files: { 'note:n7': { h, path }, 'source:s2': …, 'project:p1': … } }: lo último que se bajó.
 // Un fichero está «editado en local» si su huella ya no es la que se bajó. Esos no se tocan: ni se pisan, ni se
 // mueven, ni se borran. Mientras quede alguno sin bajar, la revisión no avanza, para volver a intentarlo.
-const KINDS = [['notes', 'note'], ['sources', 'source'], ['projects', 'project'], ['terms', 'term']];
+const KINDS = [['notes', 'note'], ['sources', 'source'], ['projects', 'project'], ['terms', 'term'], ['mentors', 'mentor']];
 const keyOf = (kind, id) => `${kind}:${id}`;
 
 async function localState(fs, path, known) {
@@ -270,10 +272,10 @@ const T = {
     same: 'MemoryBrain: sin cambios.', failed: 'MemoryBrain: no se pudo sincronizar',
     done: (r) => `MemoryBrain: ${r.pushed.length} subidos, ${r.written.length} bajados, ${r.renamed.length} movidos, ${r.removed.length} borrados.`,
     kept: (n) => `${n} sin sincronizar: fuentes editadas (son de solo lectura) o ficheros que no se pudieron subir.`,
-    pending: (n) => `${n} con cambios en los dos sitios: ganó tu versión y la del servidor está en MemoryBrain/Pendientes/.`,
+    pending: (n) => `${n} con cambios en los dos sitios: ganó tu versión y la del servidor está en MemoryBrain/Pending/.`,
     held: (n) => `Han desaparecido ${n} notas de golpe: no se borran en tu memoria y se vuelven a bajar. Para borrar muchas a la vez, pídeselo al chat.`,
     errors: (e) => `No se pudo subir: ${e.map((x) => `${x.path.split('/').pop()} (${x.error})`).slice(0, 3).join('; ')}`,
-    readOnly: 'La carpeta MemoryBrain/ es tu memoria en Markdown. Lo que edites en Notas/ y Proyectos/ vuelve a MemoryBrain; si algo cambió en los dos sitios, gana tu versión y la otra queda en Pendientes/. Fuentes/ y Términos/ son de solo lectura.',
+    readOnly: 'La carpeta MemoryBrain/ es tu memoria en Markdown. Lo que edites en Literature Notes/ y Projects/ vuelve a MemoryBrain; si algo cambió en los dos sitios, gana tu versión y la otra queda en Pending/. Dossiers/, Search Terms/ y Mentors/ son de solo lectura.',
   },
   en: {
     connect: 'Connect to MemoryBrain', connected: 'Connected', disconnected: 'Not connected', disconnect: 'Disconnect',
@@ -286,10 +288,10 @@ const T = {
     same: 'MemoryBrain: no changes.', failed: 'MemoryBrain: sync failed',
     done: (r) => `MemoryBrain: ${r.pushed.length} sent, ${r.written.length} received, ${r.renamed.length} moved, ${r.removed.length} deleted.`,
     kept: (n) => `${n} not synced: edited sources (they are read-only) or files that could not be sent.`,
-    pending: (n) => `${n} changed in both places: your version won and the server's is in MemoryBrain/Pendientes/.`,
+    pending: (n) => `${n} changed in both places: your version won and the server's is in MemoryBrain/Pending/.`,
     held: (n) => `${n} notes disappeared at once: they are not deleted from your memory and are downloaded again. To delete many at once, ask the chat.`,
     errors: (e) => `Could not send: ${e.map((x) => `${x.path.split('/').pop()} (${x.error})`).slice(0, 3).join('; ')}`,
-    readOnly: 'The MemoryBrain/ folder is your memory in Markdown. Edits in Notas/ and Proyectos/ go back to MemoryBrain; if something changed in both places, your version wins and the other goes to Pendientes/. Fuentes/ and Términos/ are read-only.',
+    readOnly: 'The MemoryBrain/ folder is your memory in Markdown. Edits in Literature Notes/ and Projects/ go back to MemoryBrain; if something changed in both places, your version wins and the other goes to Pending/. Dossiers/, Search Terms/ and Mentors/ are read-only.',
   },
 };
 const t = () => T[String(moment?.locale?.() || 'en').startsWith('es') ? 'es' : 'en'];

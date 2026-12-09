@@ -7,8 +7,8 @@
 //   fs.read(path) → string | null · fs.write(path, text) · fs.rename(from, to) · fs.remove(path)
 //
 // Versión 0.2: ida y vuelta. Cada pasada sube primero lo cambiado en el vault (notas editadas, renombradas, nuevas
-// en MemoryBrain/Notas/ y borradas; proyectos editados) y después baja lo cambiado en el servidor. Si una nota cambió
-// en los dos sitios, gana el vault y la versión del servidor queda en MemoryBrain/Pendientes/. Las fuentes son de
+// en MemoryBrain/Literature Notes/ y borradas; proyectos editados) y después baja lo cambiado en el servidor. Si una nota cambió
+// en los dos sitios, gana el vault y la versión del servidor queda en MemoryBrain/Pending/. Las fuentes son de
 // solo lectura: una fuente editada no se sube ni se pisa. Un fichero que no se pudo subir tampoco se pisa.
 //
 // fs, además: fs.list(dir) → rutas .md bajo dir.
@@ -17,6 +17,7 @@ export const REDIRECT = 'obsidian://memorybrain-auth';
 export const CLIENT_NAME = 'MemoryBrain para Obsidian';
 const MAX_PULL = 200;
 const MAX_PUSH = 100;
+const READ_ONLY = new Set(['source', 'term', 'mentor']);   // Dossiers/, Search Terms/ y Mentors/
 const DIR = 'MemoryBrain';
 // Si desaparecen de golpe muchas notas (otro dispositivo a medio sincronizar, una carpeta movida), no se borran en el
 // servidor: se vuelven a bajar y se avisa. Borrar más de esto a la vez se hace desde el chat.
@@ -98,7 +99,8 @@ export async function authed(http, server, auth, req, onTokens) {
 }
 
 // ── Subida ────────────────────────────────────────────────────────────────────────────────────────────────────
-const idInFrontmatter = (text) => (String(text).match(/^---\r?\n[\s\S]*?^id:\s*["']?([A-Za-z0-9_-]+)["']?\s*$/m) || [])[1] || null;
+// mb_id es el nombre desde la 0.3 (frontmatter como un vault de Open Brain); id, el de antes.
+const idInFrontmatter = (text) => (String(text).match(/^---\r?\n[\s\S]*?^(?:mb_)?id:\s*["']?([A-Za-z0-9_-]+)["']?\s*$/m) || [])[1] || null;
 const kindOfKey = (key) => key.split(':')[0];
 const idOfKey = (key) => key.slice(key.indexOf(':') + 1);
 
@@ -108,12 +110,12 @@ export async function localChanges(fs, files) {
   const known = new Set(Object.values(files).map((f) => f.path));
   for (const [key, k] of Object.entries(files)) {
     const kind = kindOfKey(key);
-    if (kind === 'source' || kind === 'term') continue;    // solo lectura
+    if (READ_ONLY.has(kind)) continue;                     // solo lectura
     const text = await fs.read(k.path);
     if (text === null || text === undefined) { if (kind === 'note') missing.push(key); continue; }  // un proyecto que falta se vuelve a bajar
     if ((await sha16(text)) !== k.h) changes.push({ key, kind, id: idOfKey(key), base: k.h, path: k.path, md: text });
   }
-  for (const path of (await fs.list(`${DIR}/Notas`)) || []) {
+  for (const path of (await fs.list(`${DIR}/Literature Notes`)) || []) {
     if (known.has(path) || !path.endsWith('.md')) continue;
     const text = await fs.read(path);
     if (text === null || !text.trim()) continue;
@@ -170,7 +172,7 @@ async function pushLocal({ call, base, fs, files, report }) {
 // state = { rev, files: { 'note:n7': { h, path }, 'source:s2': …, 'project:p1': … } }: lo último que se bajó.
 // Un fichero está «editado en local» si su huella ya no es la que se bajó. Esos no se tocan: ni se pisan, ni se
 // mueven, ni se borran. Mientras quede alguno sin bajar, la revisión no avanza, para volver a intentarlo.
-const KINDS = [['notes', 'note'], ['sources', 'source'], ['projects', 'project'], ['terms', 'term']];
+const KINDS = [['notes', 'note'], ['sources', 'source'], ['projects', 'project'], ['terms', 'term'], ['mentors', 'mentor']];
 const keyOf = (kind, id) => `${kind}:${id}`;
 
 async function localState(fs, path, known) {

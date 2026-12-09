@@ -16,10 +16,10 @@ const T = {
     same: 'MemoryBrain: sin cambios.', failed: 'MemoryBrain: no se pudo sincronizar',
     done: (r) => `MemoryBrain: ${r.pushed.length} subidos, ${r.written.length} bajados, ${r.renamed.length} movidos, ${r.removed.length} borrados.`,
     kept: (n) => `${n} sin sincronizar: fuentes editadas (son de solo lectura) o ficheros que no se pudieron subir.`,
-    pending: (n) => `${n} con cambios en los dos sitios: ganó tu versión y la del servidor está en MemoryBrain/Pendientes/.`,
+    pending: (n) => `${n} con cambios en los dos sitios: ganó tu versión y la del servidor está en MemoryBrain/Pending/.`,
     held: (n) => `Han desaparecido ${n} notas de golpe: no se borran en tu memoria y se vuelven a bajar. Para borrar muchas a la vez, pídeselo al chat.`,
     errors: (e) => `No se pudo subir: ${e.map((x) => `${x.path.split('/').pop()} (${x.error})`).slice(0, 3).join('; ')}`,
-    readOnly: 'La carpeta MemoryBrain/ es tu memoria en Markdown. Lo que edites en Notas/ y Proyectos/ vuelve a MemoryBrain; si algo cambió en los dos sitios, gana tu versión y la otra queda en Pendientes/. Fuentes/ y Términos/ son de solo lectura.',
+    readOnly: 'La carpeta MemoryBrain/ es tu memoria en Markdown. Lo que edites en Literature Notes/ y Projects/ vuelve a MemoryBrain; si algo cambió en los dos sitios, gana tu versión y la otra queda en Pending/. Dossiers/, Search Terms/ y Mentors/ son de solo lectura.',
   },
   en: {
     connect: 'Connect to MemoryBrain', connected: 'Connected', disconnected: 'Not connected', disconnect: 'Disconnect',
@@ -32,10 +32,10 @@ const T = {
     same: 'MemoryBrain: no changes.', failed: 'MemoryBrain: sync failed',
     done: (r) => `MemoryBrain: ${r.pushed.length} sent, ${r.written.length} received, ${r.renamed.length} moved, ${r.removed.length} deleted.`,
     kept: (n) => `${n} not synced: edited sources (they are read-only) or files that could not be sent.`,
-    pending: (n) => `${n} changed in both places: your version won and the server's is in MemoryBrain/Pendientes/.`,
+    pending: (n) => `${n} changed in both places: your version won and the server's is in MemoryBrain/Pending/.`,
     held: (n) => `${n} notes disappeared at once: they are not deleted from your memory and are downloaded again. To delete many at once, ask the chat.`,
     errors: (e) => `Could not send: ${e.map((x) => `${x.path.split('/').pop()} (${x.error})`).slice(0, 3).join('; ')}`,
-    readOnly: 'The MemoryBrain/ folder is your memory in Markdown. Edits in Notas/ and Proyectos/ go back to MemoryBrain; if something changed in both places, your version wins and the other goes to Pendientes/. Fuentes/ and Términos/ are read-only.',
+    readOnly: 'The MemoryBrain/ folder is your memory in Markdown. Edits in Literature Notes/ and Projects/ go back to MemoryBrain; if something changed in both places, your version wins and the other goes to Pending/. Dossiers/, Search Terms/ and Mentors/ are read-only.',
   },
 };
 const t = () => T[String(moment?.locale?.() || 'en').startsWith('es') ? 'es' : 'en'];
