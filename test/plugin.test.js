@@ -8,8 +8,9 @@ import { execFileSync } from 'node:child_process';
 
 execFileSync(process.execPath, [new URL('../scripts/build.mjs', import.meta.url).pathname], { stdio: 'ignore' });
 class TFile { constructor(path) { this.path = path; } }
+let reply = () => ({});
 const fake = { Plugin: class { constructor(app) { this.app = app; } }, PluginSettingTab: class {}, Setting: class {}, Notice: class {},
-  requestUrl: async () => ({}), TFile, normalizePath: (p) => p.replace(/\/+$/, ''), moment: { locale: () => 'es' } };
+  requestUrl: async (q) => reply(q), TFile, normalizePath: (p) => p.replace(/\/+$/, ''), moment: { locale: () => 'es' } };
 // main.js es CommonJS y el paquete es ES: se ejecuta como lo hace Obsidian, con su propio require y module.
 const src = readFileSync(new URL('../main.js', import.meta.url), 'utf8');
 const mod = { exports: {} };
@@ -34,4 +35,33 @@ test('mkdir crea la carpeta vacía (y la de arriba) solo si falta, y no sale de 
   await fs.mkdir('MemoryBrain/Permanent Notes');
   assert.deepEqual(made, ['MemoryBrain/Permanent Notes']);
   await assert.rejects(fs.mkdir('Otra'), /fuera de MemoryBrain/);
+});
+
+// Un plugin conectado como la cuenta u1, con una nota suya en el vault.
+function conectado() {
+  const p = new Plugin({ vault: { getAbstractFileByPath: (x) => (x === 'MemoryBrain/a.md' ? new TFile(x) : null) } });
+  Object.assign(p, { saveData: async () => {}, sync: async () => {} });
+  p.data = { settings: { server: 'https://uno.example' }, account: 'u1', pending: { state: 's', verifier: 'v' }, sync: { rev: '1', files: { 'note:n1': { h: 'x', path: 'MemoryBrain/a.md' } } },
+    auth: { server: 'https://uno.example', clientId: 'c', tokens: { access: 'u1:g:x' } } };
+  return p;
+}
+
+test('entrar con otra cuenta teniendo los ficheros de la primera no conecta ni toca el estado', async () => {
+  const p = conectado();
+  reply = () => ({ status: 200, text: JSON.stringify({ access_token: 'u2:g:x' }) });
+  await p.completeLogin({ code: 'k', state: 's' });
+  assert.equal(p.data.auth.tokens.access, 'u1:g:x');
+  assert.equal(p.data.account, 'u1');
+  // Sin la carpeta de la primera, entra y empieza de cero.
+  p.data.sync.files['note:n1'].path = 'MemoryBrain/ya-no-esta.md';
+  await p.completeLogin({ code: 'k', state: 's' });
+  assert.equal(p.data.account, 'u2');
+  assert.deepEqual(p.data.sync, { rev: null, files: {} });
+});
+
+test('al cambiar la dirección del servidor, la sesión no se manda a la nueva', () => {
+  const p = conectado();
+  assert.equal(p.connected(), true);
+  p.data.settings.server = 'https://dos.example';
+  assert.equal(p.connected(), false);
 });

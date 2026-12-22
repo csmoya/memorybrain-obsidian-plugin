@@ -1,5 +1,5 @@
 'use strict';
-// MemoryBrain para Obsidian. Generado por scripts/build.mjs desde src/: no editar a mano.
+// Memory Brain para Obsidian. Generado por scripts/build.mjs desde src/: no editar a mano.
 
 // Lógica del plugin sin Obsidian: el login OAuth con PKCE y la bajada de MemoryBrain/ al vault.
 // scripts/build.mjs la mete en main.js; los tests la importan tal cual. No usa Node: solo fetch-like y crypto.subtle,
@@ -7,29 +7,30 @@
 //
 // Dos dependencias que pone quien llama:
 //   http({ url, method, headers, body })  → { status, data }   (requestUrl en Obsidian; el worker en los tests)
-//   fs.read(path) → string | null · fs.write(path, text) · fs.rename(from, to) · fs.remove(path)
+//   fs.read(path) → string | null · fs.write(path, text, expect) · fs.rename(from, to) · fs.remove(path)
 //
 // Versión 0.2: ida y vuelta. Cada pasada sube primero lo cambiado en el vault (notas editadas, renombradas, nuevas
 // en MemoryBrain/Literature Notes/ y borradas; proyectos editados) y después baja lo cambiado en el servidor. Si una nota cambió
 // en los dos sitios, gana el vault y la versión del servidor queda en MemoryBrain/Pending/. Las fuentes son de
 // solo lectura: una fuente editada no se sube ni se pisa. Un fichero que no se pudo subir tampoco se pisa.
 //
+// fs.write con `expect` solo escribe si el fichero sigue siendo ese: lo que se teclea durante una pasada no se pisa.
 // fs, además: fs.list(dir) → rutas .md bajo dir · fs.mkdir(dir), opcional: crea la carpeta si no existe.
 
 const REDIRECT = 'obsidian://memorybrain-auth';
-const CLIENT_NAME = 'MemoryBrain para Obsidian';
+const CLIENT_NAME = 'Memory Brain (Obsidian)';
 const MAX_PULL = 200;
 const MAX_PUSH = 100;
 const READ_ONLY = new Set(['source', 'term', 'mentor', 'context']);   // Dossiers/, Mentors/ y las decisiones, trampas y aprendizajes de Context/
 // Dónde se crean notas nuevas: las carpetas de cada tipo y el Context/Tech/ de cada proyecto (no sus gotchas/).
 const NOTE_DIRS = ['Literature Notes', 'Fleeting Notes', 'Permanent Notes', 'Research'];
-// Las carpetas de los tres tipos de nota están siempre, aunque estén vacías (Carlos echó en falta Permanent Notes, 9-dic).
+// Las carpetas de los tres tipos de nota están siempre, aunque estén vacías.
 const BASE_DIRS = ['Literature Notes', 'Fleeting Notes', 'Permanent Notes'];
 const isNotePath = (path) => NOTE_DIRS.some((d) => path.startsWith(`${DIR}/${d}/`)) || new RegExp(`^${DIR}/Projects/[^/]+/Context/Tech/[^/]+\\.md$`).test(path);
 const DIR = 'MemoryBrain';
 // Si desaparecen de golpe muchas notas (otro dispositivo a medio sincronizar, una carpeta movida), no se borran en el
-// servidor: se vuelven a bajar y se avisa. Borrar más de esto a la vez se hace desde el chat.
-const MASS_DELETE = { count: 5, share: 0.1 };
+// servidor: se vuelven a bajar y se avisa. Borrar más de esto a la vez, o todas, se hace desde el chat.
+const MASS_DELETE = 5;
 
 // ── Utilidades ────────────────────────────────────────────────────────────────────────────────────────────────
 const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -65,6 +66,9 @@ async function startLogin(server, clientId) {
     code_challenge: challenge, code_challenge_method: 'S256', resource: `${trimSlash(server)}/mcp` });
   return { verifier, state, url: `${trimSlash(server)}/authorize?${q}` };
 }
+
+// El token es usuario:permiso:secreto. La primera parte dice si quien entra es la misma cuenta que antes.
+const accountOf = (tokens) => String(tokens?.access || '').split(':')[0] || null;
 
 const tokensFrom = (data, now = Date.now()) => ({
   access: data.access_token, refresh: data.refresh_token || null,
@@ -112,30 +116,44 @@ const idInFrontmatter = (text) => (String(text).match(/^---\r?\n[\s\S]*?^(?:mb_)
 const kindOfKey = (key) => key.split(':')[0];
 const idOfKey = (key) => key.slice(key.indexOf(':') + 1);
 
-// Qué ha cambiado en el vault desde la última pasada, contra las huellas guardadas.
-async function localChanges(fs, files) {
+// Qué ha cambiado en el vault desde la última pasada, contra las huellas guardadas. `remote` da el índice del servidor
+// ('note:n7' → { h, path }) y solo se pide si algo parece cambiado: con el vault en dos dispositivos, un fichero que
+// trajo Obsidian Sync o iCloud no es una edición ni una nota nueva, aunque aquí no conste. Sin esto se duplicaba.
+async function localChanges(fs, files, remote) {
   const changes = [], missing = [];
+  const inServer = async (key, h) => (await remote()).get(key)?.h === h;
   const known = new Set(Object.values(files).map((f) => f.path));
   for (const [key, k] of Object.entries(files)) {
     const kind = kindOfKey(key);
     if (READ_ONLY.has(kind)) continue;                     // solo lectura
     const text = await fs.read(k.path);
     if (text === null || text === undefined) { if (kind === 'note') missing.push(key); continue; }  // un proyecto que falta se vuelve a bajar
-    if ((await sha16(text)) !== k.h) changes.push({ key, kind, id: idOfKey(key), base: k.h, path: k.path, md: text });
+    const h = await sha16(text);
+    if (h === k.h) continue;
+    if (await inServer(key, h)) files[key] = { h, path: k.path };
+    else changes.push({ key, kind, id: idOfKey(key), base: k.h, path: k.path, md: text });
   }
   for (const path of (await fs.list(DIR)) || []) {
     if (known.has(path) || !path.endsWith('.md') || !isNotePath(path)) continue;
     const text = await fs.read(path);
     if (text === null || !text.trim()) continue;
     const id = idInFrontmatter(text);
-    const at = id ? missing.indexOf(`note:${id}`) : -1;
-    if (at >= 0) {                                          // la misma nota con otro nombre: renombrada
-      const key = missing.splice(at, 1)[0];
+    const key = `note:${id}`;
+    const at = id ? missing.indexOf(key) : -1;
+    const there = id && (at >= 0 || !files[key]) ? (await remote()).get(key) : null;
+    if (there?.path === path) {                             // la trajo otro dispositivo, o se reinstaló el plugin
+      const h = await sha16(text);
+      if (at >= 0) missing.splice(at, 1);
+      files[key] = { h: there.h, path };
+      // Distinta de la del servidor y sin saber cuál es más nueva: con esta base, la del servidor queda en Pending/.
+      if (h !== there.h) changes.push({ key, kind: 'note', id, base: 'unknown', path, md: text });
+    } else if (at >= 0) {                                   // la misma nota con otro nombre: renombrada
+      missing.splice(at, 1);
       changes.push({ key, kind: 'note', id, base: files[key].h, path, md: text });
     } else changes.push({ key: null, kind: 'note', id: null, path, md: text });   // nueva (o copia de otra)
   }
   const notes = Object.keys(files).filter((k) => kindOfKey(k) === 'note').length;
-  const held = missing.length > MASS_DELETE.count && missing.length > notes * MASS_DELETE.share;
+  const held = missing.length > MASS_DELETE || (notes > 1 && missing.length === notes);
   if (!held) for (const key of missing) changes.push({ key, kind: 'note', id: idOfKey(key), base: files[key].h, deleted: true });
   return { changes, held: held ? missing.map((k) => files[k].path) : [] };
 }
@@ -151,7 +169,15 @@ async function freePath(fs, path) {
 }
 
 async function pushLocal({ call, base, fs, files, report }) {
-  const { changes, held } = await localChanges(fs, files);
+  let idx = null;
+  const remote = async () => {
+    if (!idx) {
+      const r = await call({ url: `${base}/mcp/sync`, method: 'GET' });
+      idx = new Map([...(r.notes || []).map((e) => [`note:${e.id}`, e]), ...(r.projects || []).map((e) => [`project:${e.id}`, e])]);
+    }
+    return idx;
+  };
+  const { changes, held } = await localChanges(fs, files, remote);
   report.held = held;
   for (let i = 0; i < changes.length; i += MAX_PUSH) {
     const batch = changes.slice(i, i + MAX_PUSH);
@@ -169,7 +195,8 @@ async function pushLocal({ call, base, fs, files, report }) {
       // Lo que devuelve el servidor es la versión buena: misma ruta y misma huella que verá la próxima bajada.
       let at = c.path;
       if (res.path !== c.path && (await fs.read(res.path)) === null) { await fs.rename(c.path, res.path); at = res.path; report.renamed.push({ from: c.path, to: res.path }); }
-      if ((await fs.read(at)) !== res.md) await fs.write(at, res.md);
+      // Si se ha seguido escribiendo mientras subía, se deja: la próxima pasada lo ve como editado y lo sube.
+      if (c.md !== res.md) await fs.write(at, res.md, c.md);
       files[`${c.kind}:${res.id}`] = { h: res.h, path: at };
       report.pushed.push({ path: at, status: res.status });
     }
@@ -257,7 +284,7 @@ async function syncOnce({ http, server, auth, onTokens, fs, state = {}, push = t
       // Un fichero que no bajó el plugin, o que el usuario ha editado: no se pisa.
       if (!known || here.edited) { report.kept.push({ path: item.path, why: known ? 'edited' : 'not-ours' }); blocked = true; continue; }
     }
-    if (!here.exists || here.text !== item.md) { await fs.write(item.path, item.md); report.written.push(item.path); }
+    if (!here.exists || here.text !== item.md) { await fs.write(item.path, item.md, here.text); report.written.push(item.path); }
     files[key] = { h: item.h, path: item.path };
   }
   return { state: { rev: blocked ? prev.rev : idx.rev, kinds: KINDS_SIG, files }, report };
@@ -271,36 +298,38 @@ const DEFAULTS = { server: 'https://app.memorybrain.ai', intervalMin: 10 };
 
 const T = {
   es: {
-    connect: 'Conectar con MemoryBrain', connected: 'Conectado', disconnected: 'Sin conectar', disconnect: 'Desconectar',
-    server: 'Servidor', serverDesc: 'Déjalo como está salvo que uses otro servidor de MemoryBrain.',
+    connect: 'Conectar con Memory Brain', connected: 'Conectado', disconnected: 'Sin conectar', disconnect: 'Desconectar',
+    server: 'Servidor', serverDesc: 'Déjalo como está salvo que uses otro servidor de Memory Brain.',
     interval: 'Sincronizar cada (minutos)', intervalDesc: '0 para solo a mano, con el comando «Sincronizar ahora».',
-    account: 'Cuenta', accountDesc: 'Se abre el navegador para entrar con tu cuenta de MemoryBrain y vuelves aquí.',
+    account: 'Cuenta', accountDesc: 'Se abre el navegador para entrar con tu cuenta de Memory Brain y vuelves aquí.',
     syncNow: 'Sincronizar ahora', openBrowser: 'Entra en el navegador y vuelve a Obsidian.',
-    loginOk: 'MemoryBrain conectado. Bajando tu memoria…', loginFail: 'No se pudo conectar con MemoryBrain',
-    needLogin: 'MemoryBrain: conecta tu cuenta en los ajustes del plugin.', expired: 'MemoryBrain: la sesión caducó. Vuelve a conectar en los ajustes.',
-    same: 'MemoryBrain: sin cambios.', failed: 'MemoryBrain: no se pudo sincronizar',
-    done: (r) => `MemoryBrain: ${r.pushed.length} subidos, ${r.written.length} bajados, ${r.renamed.length} movidos, ${r.removed.length} borrados.`,
+    loginOk: 'Memory Brain conectado. Bajando tu memoria…', loginFail: 'No se pudo conectar con Memory Brain',
+    needLogin: 'Memory Brain: conecta tu cuenta en los ajustes del plugin.',
+    otherAccount: 'este vault tiene la memoria de otra cuenta. Saca de aquí la carpeta MemoryBrain/ y vuelve a conectar, o usa otro vault', expired: 'Memory Brain: la sesión caducó. Vuelve a conectar en los ajustes.',
+    same: 'Memory Brain: sin cambios.', failed: 'Memory Brain: no se pudo sincronizar',
+    done: (r) => `Memory Brain: ${r.pushed.length} subidos, ${r.written.length} bajados, ${r.renamed.length} movidos, ${r.removed.length} borrados.`,
     kept: (n) => `${n} sin sincronizar: fuentes editadas (son de solo lectura) o ficheros que no se pudieron subir.`,
     pending: (n) => `${n} con cambios en los dos sitios: ganó tu versión y la del servidor está en MemoryBrain/Pending/.`,
     held: (n) => `Han desaparecido ${n} notas de golpe: no se borran en tu memoria y se vuelven a bajar. Para borrar muchas a la vez, pídeselo al chat.`,
     errors: (e) => `No se pudo subir: ${e.map((x) => `${x.path.split('/').pop()} (${x.error})`).slice(0, 3).join('; ')}`,
-    readOnly: 'La carpeta MemoryBrain/ es tu memoria en Markdown. Lo que edites en tus notas y proyectos vuelve a MemoryBrain; si algo cambió en los dos sitios, gana tu versión y la otra queda en Pending/. Dossiers/, Mentors/ y las decisiones, trampas y aprendizajes de cada proyecto son de solo lectura.',
+    readOnly: 'La carpeta MemoryBrain/ es tu memoria en Markdown. Lo que edites en tus notas y proyectos vuelve a Memory Brain; si algo cambió en los dos sitios, gana tu versión y la otra queda en Pending/. Dossiers/, Mentors/ y las decisiones, trampas y aprendizajes de cada proyecto son de solo lectura.',
   },
   en: {
-    connect: 'Connect to MemoryBrain', connected: 'Connected', disconnected: 'Not connected', disconnect: 'Disconnect',
-    server: 'Server', serverDesc: 'Leave it as is unless you use another MemoryBrain server.',
+    connect: 'Connect to Memory Brain', connected: 'Connected', disconnected: 'Not connected', disconnect: 'Disconnect',
+    server: 'Server', serverDesc: 'Leave it as is unless you use another Memory Brain server.',
     interval: 'Sync every (minutes)', intervalDesc: '0 to sync only by hand, with the “Sync now” command.',
-    account: 'Account', accountDesc: 'Your browser opens to sign in to MemoryBrain, then you come back here.',
+    account: 'Account', accountDesc: 'Your browser opens to sign in to Memory Brain, then you come back here.',
     syncNow: 'Sync now', openBrowser: 'Sign in in your browser and come back to Obsidian.',
-    loginOk: 'MemoryBrain connected. Downloading your memory…', loginFail: 'Could not connect to MemoryBrain',
-    needLogin: 'MemoryBrain: connect your account in the plugin settings.', expired: 'MemoryBrain: your session expired. Connect again in the settings.',
-    same: 'MemoryBrain: no changes.', failed: 'MemoryBrain: sync failed',
-    done: (r) => `MemoryBrain: ${r.pushed.length} sent, ${r.written.length} received, ${r.renamed.length} moved, ${r.removed.length} deleted.`,
+    loginOk: 'Memory Brain connected. Downloading your memory…', loginFail: 'Could not connect to Memory Brain',
+    needLogin: 'Memory Brain: connect your account in the plugin settings.',
+    otherAccount: 'this vault holds another account\'s memory. Move the MemoryBrain/ folder out and connect again, or use another vault', expired: 'Memory Brain: your session expired. Connect again in the settings.',
+    same: 'Memory Brain: no changes.', failed: 'Memory Brain: sync failed',
+    done: (r) => `Memory Brain: ${r.pushed.length} sent, ${r.written.length} received, ${r.renamed.length} moved, ${r.removed.length} deleted.`,
     kept: (n) => `${n} not synced: edited sources (they are read-only) or files that could not be sent.`,
     pending: (n) => `${n} changed in both places: your version won and the server's is in MemoryBrain/Pending/.`,
     held: (n) => `${n} notes disappeared at once: they are not deleted from your memory and are downloaded again. To delete many at once, ask the chat.`,
     errors: (e) => `Could not send: ${e.map((x) => `${x.path.split('/').pop()} (${x.error})`).slice(0, 3).join('; ')}`,
-    readOnly: 'The MemoryBrain/ folder is your memory in Markdown. Edits to your notes and projects go back to MemoryBrain; if something changed in both places, your version wins and the other goes to Pending/. Dossiers/, Mentors/ and each project\'s decisions, gotchas and learnings are read-only.',
+    readOnly: 'The MemoryBrain/ folder is your memory in Markdown. Edits to your notes and projects go back to Memory Brain; if something changed in both places, your version wins and the other goes to Pending/. Dossiers/, Mentors/ and each project\'s decisions, gotchas and learnings are read-only.',
   },
 };
 const t = () => T[String(moment?.locale?.() || 'en').startsWith('es') ? 'es' : 'en'];
@@ -317,6 +346,7 @@ class MemoryBrainPlugin extends Plugin {
   async onload() {
     this.data = Object.assign({ settings: { ...DEFAULTS }, auth: null, pending: null, sync: { rev: null, files: {} } }, await this.loadData());
     this.data.settings = { ...DEFAULTS, ...this.data.settings };
+    this.data.account ||= accountOf(this.data.auth?.tokens);
     this.running = false;
     this.addSettingTab(new MemoryBrainSettings(this.app, this));
     this.addCommand({ id: 'sync-now', name: t().syncNow, callback: () => this.sync({ manual: true }) });
@@ -334,10 +364,13 @@ class MemoryBrainPlugin extends Plugin {
     this.schedule();
   }
 
+  // Los tokens son del servidor que los dio: si se cambia la dirección, no se mandan a la nueva.
+  connected() { const a = this.data.auth; return Boolean(a?.tokens) && (a.server || this.data.settings.server) === this.data.settings.server; }
+
   async save() { await this.saveData(this.data); }
 
   soon() {
-    if (!this.data.auth?.tokens) return;
+    if (!this.connected()) return;
     if (this.debounce) window.clearTimeout(this.debounce);
     this.debounce = window.setTimeout(() => { this.debounce = null; this.sync({ manual: false }); }, 8000);
   }
@@ -371,7 +404,15 @@ class MemoryBrainPlugin extends Plugin {
     try {
       const a = this.data.auth;
       if (!a?.clientId) throw new Error('no client');
-      a.tokens = await finishLogin(http, this.data.settings.server, { clientId: a.clientId, pending: this.data.pending, params });
+      const tokens = await finishLogin(http, a.server || this.data.settings.server, { clientId: a.clientId, pending: this.data.pending, params });
+      const account = accountOf(tokens);
+      if (this.data.account && this.data.account !== account) {
+        // Con los ficheros de otra cuenta delante, la sincronización subiría o borraría notas en la cuenta que no es.
+        if (Object.values(this.data.sync.files || {}).some((f) => this.app.vault.getAbstractFileByPath(f.path))) throw new Error(t().otherAccount);
+        this.data.sync = { rev: null, files: {} };
+      }
+      this.data.account = account;
+      a.tokens = tokens;
       this.data.pending = null;
       await this.save();
       new Notice(t().loginOk);
@@ -402,9 +443,9 @@ class MemoryBrainPlugin extends Plugin {
     };
     return {
       read: async (p) => { const f = file(p); return f ? vault.read(f) : null; },
-      write: async (p, text) => {
+      write: async (p, text, expect) => {
         const f = file(p);
-        if (f) await vault.process(f, () => text);
+        if (f) await vault.process(f, (now) => (expect === undefined || now === expect ? text : now));
         else { await ensureDir(p); await vault.create(inside(p), text); }
       },
       rename: async (from, to) => { const f = file(from); if (!f) return; await ensureDir(to); await this.app.fileManager.renameFile(f, inside(to)); },
@@ -416,7 +457,7 @@ class MemoryBrainPlugin extends Plugin {
 
   async sync({ manual }) {
     if (this.running) return;
-    if (!this.data.auth?.tokens) { if (manual) new Notice(t().needLogin); return; }
+    if (!this.connected()) { if (manual) new Notice(t().needLogin); return; }
     this.running = true;
     try {
       const { state, report } = await syncOnce({
@@ -437,7 +478,7 @@ class MemoryBrainPlugin extends Plugin {
       if (e.code === 'unauthorized') { this.data.auth.tokens = null; await this.save(); new Notice(t().expired); }
       else {
         // Sin aviso, un fallo de la sincronización automática no lo ve nadie (pasó el 9-dic): se avisa siempre y queda en la consola.
-        console.error('MemoryBrain sync', e);
+        console.error('Memory Brain sync', e);
         new Notice(`${t().failed}: ${e.message}`, manual ? 5000 : 10000);
       }
     } finally {
@@ -453,7 +494,7 @@ class MemoryBrainSettings extends PluginSettingTab {
     const s = this.plugin.data.settings;
     containerEl.empty();
     containerEl.createEl('p', { text: t().readOnly });
-    const on = Boolean(this.plugin.data.auth?.tokens);
+    const on = this.plugin.connected();
     new Setting(containerEl).setName(t().account).setDesc(on ? t().connected : `${t().disconnected}. ${t().accountDesc}`)
       .addButton((b) => (on
         ? b.setButtonText(t().disconnect).onClick(async () => { await this.plugin.logout(); this.display(); })

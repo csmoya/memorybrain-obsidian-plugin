@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { registerClient, startLogin, finishLogin, syncOnce } from '../src/core.js';
+import { registerClient, startLogin, finishLogin, syncOnce, accountOf } from '../src/core.js';
 
 const APP = resolve(process.env.APP_DIR || new URL('../../memorybrain-obsidian-sync', import.meta.url).pathname);
 const imp = (p) => import(pathToFileURL(`${APP}/${p}`).href);
@@ -61,7 +61,7 @@ async function browser(a, url, email) {
 
 function vault() {
   const m = new Map();
-  return { m, read: async (p) => (m.has(p) ? m.get(p) : null), write: async (p, x) => { m.set(p, x); }, rename: async (x, y) => { m.set(y, m.get(x)); m.delete(x); }, remove: async (p) => { m.delete(p); }, list: async (d) => [...m.keys()].filter((k) => k.startsWith(`${d}/`)) };
+  return { m, read: async (p) => (m.has(p) ? m.get(p) : null), write: async (p, x, expect) => { if (expect === undefined || m.get(p) === expect) m.set(p, x); }, rename: async (x, y) => { m.set(y, m.get(x)); m.delete(x); }, remove: async (p) => { m.delete(p); }, list: async (d) => [...m.keys()].filter((k) => k.startsWith(`${d}/`)) };
 }
 
 test('el plugin se conecta, baja la memoria a MemoryBrain/ y recoge lo que guarda un agente después', async () => {
@@ -251,3 +251,82 @@ test('lo suyo de un proyecto vive en Projects/<proyecto>/Context/: moverla con p
   assert.ok((await c.server()).has('MemoryBrain/Projects/Web/Context/Tech/Las imágenes van sin lazy arriba.md'));
   assert.match(fs.m.get(G), /Añadido a mano/, 'no se pisa');
 });
+
+// ── Lo que falló al preparar la 1.0.0 (22-dic) ──────────────────────────────────────────────────────
+const TRES = [['Las reuniones cortas deciden más', 'Una reunión de quince minutos obliga a llegar con la decisión preparada.'],
+  ['El café frío', 'El café frío conserva mejor el sabor cuando se hace con agua a temperatura ambiente.'],
+  ['Trenes de noche', 'Los trenes nocturnos vuelven porque ahorran una noche de hotel.']].map(([t, b]) => [`MemoryBrain/Fleeting Notes/${t}.md`, NOTA(b)]);
+async function conTres() {
+  const c = await connected();
+  const fs = vault();
+  for (const [p, md] of TRES) fs.m.set(p, md);
+  const { state } = await c.run(fs);
+  return { c, fs, state };
+}
+const CAFE = TRES[1][0];
+
+test('un segundo dispositivo, o el plugin reinstalado, con los ficheros ya en el vault no duplica nada', async () => {
+  const { c, fs } = await conTres();
+  const r = await c.run(fs);
+  assert.equal(r.report.pushed.length, 0);
+  assert.deepEqual([...(await c.server()).keys()].sort(), TRES.map(([p]) => p).sort());
+  // Una nota que llega por Obsidian Sync antes de que este dispositivo se entere tampoco es nueva.
+  await c.push([{ path: 'MemoryBrain/Fleeting Notes/Otra más.md', md: NOTA('Otra idea que guardó el chat desde el móvil esta tarde.') }]);
+  const otro = await c.server();
+  fs.m.set('MemoryBrain/Fleeting Notes/Otra más.md', otro.get('MemoryBrain/Fleeting Notes/Otra más.md'));
+  const r2 = await c.run(fs, r.state);
+  assert.equal(r2.report.pushed.length, 0);
+  assert.equal((await c.server()).size, 4);
+});
+
+test('en un segundo dispositivo, una nota distinta de la del servidor se sube y la del servidor queda en Pending/', async () => {
+  const { c, fs } = await conTres();
+  fs.m.set(CAFE, `${fs.m.get(CAFE)}\nEditada sin conexión.\n`);
+  const r = await c.run(fs);
+  assert.equal(r.report.pending.length, 1);
+  assert.equal((await c.server()).size, 3);
+  assert.match((await c.server()).get(CAFE), /Editada sin conexión/);
+});
+
+test('lo que editó otro dispositivo y ya está en el servidor no se sube ni deja copia en Pending/', async () => {
+  const { c, fs, state } = await conTres();
+  const movil = vault();
+  const m = await c.run(movil);
+  movil.m.set(CAFE, `${movil.m.get(CAFE)}\nDesde el móvil.\n`);
+  await c.run(movil, m.state);
+  fs.m.set(CAFE, movil.m.get(CAFE));   // lo trae Obsidian Sync
+  const r = await c.run(fs, state);
+  assert.equal(r.report.pushed.length + r.report.pending.length, 0);
+});
+
+test('vaciar la carpeta no vacía la memoria, aunque haya pocas notas', async () => {
+  const { c, fs, state } = await conTres();
+  fs.m.clear();
+  const r = await c.run(fs, state);
+  assert.equal(r.report.held.length, 3);
+  assert.equal((await c.server()).size, 3);
+  assert.equal(fs.m.size, 3, 'vuelven al vault');
+});
+
+test('lo que se escribe mientras se sube no se pierde y sube en la pasada siguiente', async () => {
+  const { c, fs, state } = await conTres();
+  fs.m.set(CAFE, `${fs.m.get(CAFE)}\nUno.\n`);
+  const http = async (q) => { const r = await c.a.http(q); if (q.url.endsWith('/push')) fs.m.set(CAFE, `${fs.m.get(CAFE)}Dos.\n`); return r; };
+  const r = await syncOnce({ http, server: ORIGIN, auth: c.auth, fs, state });
+  assert.match(fs.m.get(CAFE), /Dos\./);
+  await c.run(fs, r.state);
+  assert.match((await c.server()).get(CAFE), /Uno\.\nDos\./);
+});
+
+test('el token dice de qué cuenta es, y es la misma al volver a entrar', async () => {
+  const c = await connected();
+  const again = await login2(c.a, 'carmen@example.com');
+  assert.equal(accountOf(again), accountOf(c.auth.tokens));
+  await addAccount(c.a.env.SPIKE, { email: 'luis@example.com' });
+  assert.notEqual(accountOf(await login2(c.a, 'luis@example.com')), accountOf(c.auth.tokens));
+});
+async function login2(a, email) {
+  const clientId = await registerClient(a.http, ORIGIN);
+  const { verifier, state, url } = await startLogin(ORIGIN, clientId);
+  return finishLogin(a.http, ORIGIN, { clientId, pending: { verifier, state }, params: await browser(a, url, email) });
+}

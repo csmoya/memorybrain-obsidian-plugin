@@ -29,7 +29,7 @@ function fakeServer(initial = {}) {
 }
 function fakeFs(initial = {}) {
   const m = new Map(Object.entries(initial));
-  return { m, read: async (p) => (m.has(p) ? m.get(p) : null), write: async (p, x) => { m.set(p, x); }, rename: async (a, b) => { m.set(b, m.get(a)); m.delete(a); }, remove: async (p) => { m.delete(p); }, list: async (d) => [...m.keys()].filter((k) => k.startsWith(`${d}/`)) };
+  return { m, read: async (p) => (m.has(p) ? m.get(p) : null), write: async (p, x, expect) => { if (expect === undefined || m.get(p) === expect) m.set(p, x); }, rename: async (a, b) => { m.set(b, m.get(a)); m.delete(a); }, remove: async (p) => { m.delete(p); }, list: async (d) => [...m.keys()].filter((k) => k.startsWith(`${d}/`)) };
 }
 const auth = () => ({ clientId: 'c1', tokens: { access: 'A1', refresh: 'R1' } });
 const N1 = { id: 'n1', path: 'MemoryBrain/Notas/Una idea.md', md: '---\nid: n1\n---\n\nUna idea con cuerpo.\n' };
