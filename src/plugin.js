@@ -69,11 +69,14 @@ class MemoryBrainPlugin extends Plugin {
     this.addSettingTab(new MemoryBrainSettings(this.app, this));
     this.addCommand({ id: 'sync-now', name: t().syncNow, callback: () => this.sync({ manual: true }) });
     this.addCommand({ id: 'send-note', name: t().sendNote, checkCallback: (checking) => {
-      const f = this.app.workspace.getActiveFile();
-      if (!f || f.extension !== 'md' || inFolder(f.path)) return false;
-      if (!checking) this.sendNote(f);
-      return true;
+      const f = this.sendable();
+      if (f && !checking) this.sendNote(f);
+      return Boolean(f);
     } });
+    // El menú de los tres puntos. Solo la nota abierta: es la única que decimos que se lee fuera de MemoryBrain/.
+    this.registerEvent(this.app.workspace.on('file-menu', (menu, file) => {
+      if (file && file === this.sendable()) menu.addItem((i) => i.setTitle(t().sendNote).setIcon('send').setSection('action').onClick(() => this.sendNote(file)));
+    }));
     this.registerObsidianProtocolHandler('memorybrain-auth', (params) => this.completeLogin(params));
     this.app.workspace.onLayoutReady(() => {
       if (this.data.auth) this.sync({ manual: false });
@@ -87,6 +90,9 @@ class MemoryBrainPlugin extends Plugin {
     });
     this.schedule();
   }
+
+  // La nota abierta, si es de fuera de MemoryBrain/.
+  sendable() { const f = this.app.workspace.getActiveFile(); return f?.extension === 'md' && !inFolder(f.path) ? f : null; }
 
   // Los tokens son del servidor que los dio: si se cambia la dirección, no se mandan a la nueva.
   connected() { const a = this.data.auth; return Boolean(a?.tokens) && (a.server || this.data.settings.server) === this.data.settings.server; }

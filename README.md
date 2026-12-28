@@ -6,7 +6,7 @@ What you ask ChatGPT or Claude to save lands in your vault as Markdown notes, an
 
 ![A note saved from a chat, open in Obsidian with its source, author and quote](docs/note.png)
 
-**To send one of your own notes,** open it and run **Send this note to Memory Brain**. The plugin copies its text (not its properties or attachments) to `MemoryBrain/Fleeting Notes/` and uploads it. Your original stays as it was, and the two are not linked afterwards.
+**To send one of your own notes,** open it and choose **Send this note to Memory Brain** in its three-dot menu or in the command palette. The plugin copies its text (not its properties or attachments) to `MemoryBrain/Fleeting Notes/` and uploads it. Your original stays as it was, and the two are not linked afterwards.
 
 **It does not** import your existing notes in bulk, tag them, or write notes on its own. Only what you save in Memory Brain comes in.
 
@@ -44,7 +44,7 @@ The plugin only touches the `MemoryBrain/` folder. Nothing else in your vault is
 
 - **Account required.** You need a Memory Brain account.
 - **Paid service.** The plugin is free, but Memory Brain is a paid service. Nothing is charged while the beta lasts, and the founders' group gets six months free. See the [current prices](https://memorybrain.ai/en/).
-- **Network use.** The plugin connects to `app.memorybrain.ai` (or the server you set) to sign you in, download your memory and send back what you edit in your notes and projects inside `MemoryBrain/`. Nothing outside the `MemoryBrain/` folder is read or sent, except the open note when you run **Send this note to Memory Brain**.
+- **Network use.** The plugin connects to `app.memorybrain.ai` (or the server you set) to sign you in, download your memory and send back what you edit in your notes and projects inside `MemoryBrain/`. Nothing outside the `MemoryBrain/` folder is read or sent, except the open note when you choose **Send this note to Memory Brain**.
 - **Privacy.** The plugin has no telemetry. The server keeps usage counts, as its [privacy policy](https://app.memorybrain.ai/privacidad) explains.
 - **Sign-in tokens.** The tokens are stored in the plugin's `data.json` inside your vault's `.obsidian` folder. Don't share that file, and leave it out if you publish your vault or keep it in a public repository. **Disconnect** in the settings forgets them.
 

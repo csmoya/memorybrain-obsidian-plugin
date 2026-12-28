@@ -67,19 +67,23 @@ test('al cambiar la dirección del servidor, la sesión no se manda a la nueva',
 });
 
 test('el comando de enviar solo sale con una nota de fuera de MemoryBrain/, lee esa y sincroniza', async () => {
-  let active = null, synced = 0; const made = {}, read = [], cmds = {};
-  const p = new Plugin({ workspace: { getActiveFile: () => active, onLayoutReady: () => {} },
+  let active = null, synced = 0; const made = {}, read = [], cmds = {}, on = {};
+  const p = new Plugin({ workspace: { getActiveFile: () => active, onLayoutReady: () => {}, on: (ev, fn) => { on[ev] = fn; } },
     vault: { getMarkdownFiles: () => [], getAbstractFileByPath: () => null, createFolder: async () => {}, create: async (x, text) => { made[x] = text; }, read: async (f) => { read.push(f.path); return 'Mi nota de siempre.'; } } });
   Object.assign(p, { loadData: async () => ({ auth: { server: 'https://app.memorybrain.ai', clientId: 'c', tokens: { access: 'u1:g:x' } } }), saveData: async () => {}, addSettingTab() {},
-    addCommand: (c) => { cmds[c.id] = c; }, registerObsidianProtocolHandler() {}, registerInterval: (x) => { clearInterval(x); return x; }, sync: async () => { synced++; } });
+    addCommand: (c) => { cmds[c.id] = c; }, registerObsidianProtocolHandler() {}, registerEvent() {}, registerInterval: (x) => { clearInterval(x); return x; }, sync: async () => { synced++; } });
   globalThis.window ??= globalThis;
   await p.onload();
   const cmd = cmds['send-note'];
+  const menu = (file) => { const out = []; const i = { setTitle: (x) => { out.push(x); return i; }, setIcon: () => i, setSection: () => i, onClick: () => i }; on['file-menu']({ addItem: (f) => f(i) }, file); return out; };
   assert.equal(cmd.checkCallback(true), false);
   active = { path: 'MemoryBrain/Fleeting Notes/a.md', extension: 'md' };
   assert.equal(cmd.checkCallback(true), false);
+  assert.deepEqual(menu(active), []);
   active = { path: 'Trabajo/Mía.md', extension: 'md' };
   assert.equal(cmd.checkCallback(true), true);
+  assert.deepEqual(menu(active), ['Enviar esta nota a Memory Brain']);
+  assert.deepEqual(menu({ path: 'Trabajo/Otra.md', extension: 'md' }), []);   // otra que no está abierta, no
   assert.deepEqual(read, []);   // preguntar si el comando vale no lee nada
   await p.sendNote(active);
   assert.deepEqual(made, { 'MemoryBrain/Fleeting Notes/Mía.md': '---\ntitle: "Mía"\n---\n\nMi nota de siempre.\n' });
