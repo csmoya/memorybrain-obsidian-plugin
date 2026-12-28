@@ -2,11 +2,13 @@
 
 What you ask ChatGPT or Claude to save lands in your vault as Markdown notes, and what you edit in those notes goes back.
 
-[Memory Brain](https://memorybrain.ai/en/) is a memory that ChatGPT, Claude and other AI apps share through a remote MCP server. This plugin keeps a copy of it in one folder of your vault, `MemoryBrain/`. It works the opposite way to plugins that give an AI access to your vault: nothing outside that folder is read or sent.
+[Memory Brain](https://memorybrain.ai/en/) is a memory that ChatGPT, Claude and other AI apps share through a remote MCP server. This plugin keeps a copy of it in one folder of your vault, `MemoryBrain/`. It works the opposite way to plugins that give an AI access to your vault: nothing outside that folder is read or sent, except a note you choose to send with a command.
 
 ![A note saved from a chat, open in Obsidian with its source, author and quote](docs/note.png)
 
-**It does not** import your existing notes, tag them, or write notes on its own. Only what you save in Memory Brain comes in.
+**To send one of your own notes,** open it and run **Send this note to Memory Brain**. The plugin copies its text (not its properties or attachments) to `MemoryBrain/Fleeting Notes/` and uploads it. Your original stays as it was, and the two are not linked afterwards.
+
+**It does not** import your existing notes in bulk, tag them, or write notes on its own. Only what you save in Memory Brain comes in.
 
 > **Two-way sync.** Edits to your notes and projects go back to Memory Brain a few seconds after you stop typing: editing a note, renaming it (changes its title), writing a new one, deleting it, moving it to a project with `project: "[[Name]]"`, ticking or adding a task in a project. If a note changed in both places, your version wins and the server's copy goes to `MemoryBrain/Pending/`. If more than five notes disappear at once, or all of them, they are not deleted from your memory: they are downloaded again. Dossiers, mentors and each project's decisions, gotchas and learnings are read-only: they change from the chat.
 
@@ -42,7 +44,7 @@ The plugin only touches the `MemoryBrain/` folder. Nothing else in your vault is
 
 - **Account required.** You need a Memory Brain account.
 - **Paid service.** The plugin is free, but Memory Brain is a paid service. Nothing is charged while the beta lasts, and the founders' group gets six months free. See the [current prices](https://memorybrain.ai/en/).
-- **Network use.** The plugin connects to `app.memorybrain.ai` (or the server you set) to sign you in, download your memory and send back what you edit in your notes and projects inside `MemoryBrain/`. Nothing outside the `MemoryBrain/` folder is read or sent.
+- **Network use.** The plugin connects to `app.memorybrain.ai` (or the server you set) to sign you in, download your memory and send back what you edit in your notes and projects inside `MemoryBrain/`. Nothing outside the `MemoryBrain/` folder is read or sent, except the open note when you run **Send this note to Memory Brain**.
 - **Privacy.** The plugin has no telemetry. The server keeps usage counts, as its [privacy policy](https://app.memorybrain.ai/privacidad) explains.
 - **Sign-in tokens.** The tokens are stored in the plugin's `data.json` inside your vault's `.obsidian` folder. Don't share that file, and leave it out if you publish your vault or keep it in a public repository. **Disconnect** in the settings forgets them.
 
@@ -72,7 +74,7 @@ To install by hand, copy `main.js` and `manifest.json` to `<vault>/.obsidian/plu
 
 ## En español
 
-Lo que pides a ChatGPT o Claude que guarde en Memory Brain aparece en tu vault como notas en Markdown, dentro de la carpeta `MemoryBrain/`, y lo que editas ahí vuelve. No lee ni envía nada de fuera de esa carpeta, y no importa ni etiqueta las notas que ya tenías. Hace falta una cuenta de [Memory Brain](https://memorybrain.ai/), que es de pago. El plugin sale en español si Obsidian está en español.
+Lo que pides a ChatGPT o Claude que guarde en Memory Brain aparece en tu vault como notas en Markdown, dentro de la carpeta `MemoryBrain/`, y lo que editas ahí vuelve. No lee ni envía nada de fuera de esa carpeta, salvo la nota abierta cuando ejecutas «Enviar esta nota a Memory Brain», y no importa ni etiqueta las notas que ya tenías. Hace falta una cuenta de [Memory Brain](https://memorybrain.ai/), que es de pago. El plugin sale en español si Obsidian está en español.
 
 ## License
 

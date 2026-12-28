@@ -25,6 +25,21 @@ const NOTE_DIRS = ['Literature Notes', 'Fleeting Notes', 'Permanent Notes', 'Res
 export const BASE_DIRS = ['Literature Notes', 'Fleeting Notes', 'Permanent Notes'];
 export const isNotePath = (path) => NOTE_DIRS.some((d) => path.startsWith(`${DIR}/${d}/`)) || new RegExp(`^${DIR}/Projects/[^/]+/Context/Tech/[^/]+\\.md$`).test(path);
 const DIR = 'MemoryBrain';
+// Enviar una nota del vault (28-dic): se copia el cuerpo a Fleeting Notes/ y sube como cualquier nota nueva. Sin su
+// frontmatter: un id o un confirmed de otro sitio cambiarían qué nota es, y son datos que el usuario no ha pedido mandar.
+export const inFolder = (path) => path === DIR || path.startsWith(`${DIR}/`);
+export const bodyToSend = (md) => String(md).replace(/^---\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/, '').trim();
+export async function copyToSend(fs, path, md) {
+  const name = path.split('/').pop();
+  const body = bodyToSend(md);
+  if (body.split(/\s+/).filter(Boolean).length < 3) return { error: 'short' };
+  // Con ese nombre ya hay una: ni se pisa (puede tener cambios) ni se duplica.
+  const there = ((await fs.list(DIR)) || []).find((p) => isNotePath(p) && p.split('/').pop().toLowerCase() === name.toLowerCase());
+  if (there) return { error: 'exists', path: there };
+  const to = `${DIR}/Fleeting Notes/${name}`;
+  await fs.write(to, body);
+  return { path: to };
+}
 // Si desaparecen de golpe muchas notas (otro dispositivo a medio sincronizar, una carpeta movida), no se borran en el
 // servidor: se vuelven a bajar y se avisa. Borrar más de esto a la vez, o todas, se hace desde el chat.
 const MASS_DELETE = 5;

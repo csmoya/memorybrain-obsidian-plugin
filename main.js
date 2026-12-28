@@ -28,6 +28,21 @@ const NOTE_DIRS = ['Literature Notes', 'Fleeting Notes', 'Permanent Notes', 'Res
 const BASE_DIRS = ['Literature Notes', 'Fleeting Notes', 'Permanent Notes'];
 const isNotePath = (path) => NOTE_DIRS.some((d) => path.startsWith(`${DIR}/${d}/`)) || new RegExp(`^${DIR}/Projects/[^/]+/Context/Tech/[^/]+\\.md$`).test(path);
 const DIR = 'MemoryBrain';
+// Enviar una nota del vault (28-dic): se copia el cuerpo a Fleeting Notes/ y sube como cualquier nota nueva. Sin su
+// frontmatter: un id o un confirmed de otro sitio cambiarían qué nota es, y son datos que el usuario no ha pedido mandar.
+const inFolder = (path) => path === DIR || path.startsWith(`${DIR}/`);
+const bodyToSend = (md) => String(md).replace(/^---\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/, '').trim();
+async function copyToSend(fs, path, md) {
+  const name = path.split('/').pop();
+  const body = bodyToSend(md);
+  if (body.split(/\s+/).filter(Boolean).length < 3) return { error: 'short' };
+  // Con ese nombre ya hay una: ni se pisa (puede tener cambios) ni se duplica.
+  const there = ((await fs.list(DIR)) || []).find((p) => isNotePath(p) && p.split('/').pop().toLowerCase() === name.toLowerCase());
+  if (there) return { error: 'exists', path: there };
+  const to = `${DIR}/Fleeting Notes/${name}`;
+  await fs.write(to, body);
+  return { path: to };
+}
 // Si desaparecen de golpe muchas notas (otro dispositivo a medio sincronizar, una carpeta movida), no se borran en el
 // servidor: se vuelven a bajar y se avisa. Borrar más de esto a la vez, o todas, se hace desde el chat.
 const MASS_DELETE = 5;
@@ -302,6 +317,10 @@ const T = {
     server: 'Servidor', serverDesc: 'Déjalo como está salvo que uses otro servidor de Memory Brain.',
     interval: 'Sincronizar cada (minutos)', intervalDesc: '0 para solo a mano, con el comando «Sincronizar ahora».',
     account: 'Cuenta', accountDesc: 'Se abre el navegador para entrar con tu cuenta de Memory Brain y vuelves aquí.',
+    sendNote: 'Enviar esta nota a Memory Brain',
+    sendShort: 'Memory Brain: la nota tiene menos de 3 palabras y no se ha enviado.',
+    sendExists: (p) => `Memory Brain: ya hay una nota con ese nombre en ${p} y no se ha enviado. Edita esa, o cambia el nombre de la tuya.`,
+    sendQueued: 'Memory Brain: la nota está copiada y sube en la próxima sincronización.',
     syncNow: 'Sincronizar ahora', openBrowser: 'Entra en el navegador y vuelve a Obsidian.',
     loginOk: 'Memory Brain conectado. Bajando tu memoria…', loginFail: 'No se pudo conectar con Memory Brain',
     needLogin: 'Memory Brain: conecta tu cuenta en los ajustes del plugin.',
@@ -319,6 +338,10 @@ const T = {
     server: 'Server', serverDesc: 'Leave it as is unless you use another Memory Brain server.',
     interval: 'Sync every (minutes)', intervalDesc: '0 to sync only by hand, with the “Sync now” command.',
     account: 'Account', accountDesc: 'Your browser opens to sign in to Memory Brain, then you come back here.',
+    sendNote: 'Send this note to Memory Brain',
+    sendShort: 'Memory Brain: the note has fewer than 3 words and was not sent.',
+    sendExists: (p) => `Memory Brain: there is already a note with that name at ${p}, so it was not sent. Edit that one, or rename yours.`,
+    sendQueued: 'Memory Brain: the note was copied and goes up on the next sync.',
     syncNow: 'Sync now', openBrowser: 'Sign in in your browser and come back to Obsidian.',
     loginOk: 'Memory Brain connected. Downloading your memory…', loginFail: 'Could not connect to Memory Brain',
     needLogin: 'Memory Brain: connect your account in the plugin settings.',
@@ -350,6 +373,12 @@ class MemoryBrainPlugin extends Plugin {
     this.running = false;
     this.addSettingTab(new MemoryBrainSettings(this.app, this));
     this.addCommand({ id: 'sync-now', name: t().syncNow, callback: () => this.sync({ manual: true }) });
+    this.addCommand({ id: 'send-note', name: t().sendNote, checkCallback: (checking) => {
+      const f = this.app.workspace.getActiveFile();
+      if (!f || f.extension !== 'md' || inFolder(f.path)) return false;
+      if (!checking) this.sendNote(f);
+      return true;
+    } });
     this.registerObsidianProtocolHandler('memorybrain-auth', (params) => this.completeLogin(params));
     this.app.workspace.onLayoutReady(() => {
       if (this.data.auth) this.sync({ manual: false });
@@ -453,6 +482,20 @@ class MemoryBrainPlugin extends Plugin {
       mkdir: async (dir) => { await ensureDir(`${dir}/x`); },
       list: async (dir) => { const d = `${inside(dir)}/`; return vault.getMarkdownFiles().map((f) => f.path).filter((p) => p.startsWith(d)); },
     };
+  }
+
+  // La única lectura fuera de MemoryBrain/: la nota abierta, y solo cuando el usuario ejecuta el comando. La suya no se toca.
+  async sendNote(file) {
+    if (!this.connected()) { new Notice(t().needLogin); return; }
+    try {
+      const r = await copyToSend(this.fs(), file.path, await this.app.vault.read(file));
+      if (r.error) { new Notice(r.error === 'short' ? t().sendShort : t().sendExists(r.path), 10000); return; }
+      // Con una pasada en marcha, sync() no haría nada: se programa otra.
+      if (this.running) { this.soon(); new Notice(t().sendQueued); } else await this.sync({ manual: true });
+    } catch (e) {
+      console.error('Memory Brain send', e);
+      new Notice(`${t().failed}: ${e.message}`, 10000);
+    }
   }
 
   async sync({ manual }) {

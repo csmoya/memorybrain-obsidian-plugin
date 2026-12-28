@@ -2,7 +2,7 @@
 // borra y, sobre todo, que una edición del usuario no se pisa nunca.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { syncOnce, sha16, startLogin, finishLogin, authed, REDIRECT, BASE_DIRS } from '../src/core.js';
+import { syncOnce, sha16, startLogin, finishLogin, authed, REDIRECT, BASE_DIRS, copyToSend, inFolder } from '../src/core.js';
 
 const SERVER = 'https://app.example';
 
@@ -169,4 +169,17 @@ test('el login: URL con PKCE S256 y vuelta a obsidian://; el state tiene que coi
   await assert.rejects(finishLogin(http, SERVER, { clientId: 'c1', pending: { verifier, state }, params: { code: 'x', state: 'otro' } }), /state/);
   const tok = await finishLogin(http, SERVER, { clientId: 'c1', pending: { verifier, state }, params: { code: 'x', state } });
   assert.equal(tok.access, 'A');
+});
+
+test('enviar una nota copia solo el cuerpo, y no pisa ni duplica la que ya está', async () => {
+  const files = {};
+  const fs = { list: async () => Object.keys(files), write: async (p, x) => { files[p] = x; } };
+  const md = '---\nid: n7\nconfirmed: true\n---\nCobrar por adelantado funciona.\n\n---\n\nSigue.';
+  assert.deepEqual(await copyToSend(fs, 'Trabajo/Cobros.md', md), { path: 'MemoryBrain/Fleeting Notes/Cobros.md' });
+  assert.equal(files['MemoryBrain/Fleeting Notes/Cobros.md'], 'Cobrar por adelantado funciona.\n\n---\n\nSigue.');
+  assert.deepEqual(await copyToSend(fs, 'Otra/cobros.md', 'Otro texto distinto aquí'), { error: 'exists', path: 'MemoryBrain/Fleeting Notes/Cobros.md' });
+  assert.deepEqual(await copyToSend(fs, 'Corta.md', '---\na: b\n---\ndos palabras'), { error: 'short' });
+  assert.equal(Object.keys(files).length, 1);
+  assert.equal(inFolder('MemoryBrain/a.md'), true);
+  assert.equal(inFolder('MemoryBrainX/a.md'), false);
 });

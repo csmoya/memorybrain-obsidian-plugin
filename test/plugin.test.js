@@ -65,3 +65,27 @@ test('al cambiar la dirección del servidor, la sesión no se manda a la nueva',
   p.data.settings.server = 'https://dos.example';
   assert.equal(p.connected(), false);
 });
+
+test('el comando de enviar solo sale con una nota de fuera de MemoryBrain/, lee esa y sincroniza', async () => {
+  let active = null, synced = 0; const made = {}, read = [], cmds = {};
+  const p = new Plugin({ workspace: { getActiveFile: () => active, onLayoutReady: () => {} },
+    vault: { getMarkdownFiles: () => [], getAbstractFileByPath: () => null, createFolder: async () => {}, create: async (x, text) => { made[x] = text; }, read: async (f) => { read.push(f.path); return 'Mi nota de siempre.'; } } });
+  Object.assign(p, { loadData: async () => ({ auth: { server: 'https://app.memorybrain.ai', clientId: 'c', tokens: { access: 'u1:g:x' } } }), saveData: async () => {}, addSettingTab() {},
+    addCommand: (c) => { cmds[c.id] = c; }, registerObsidianProtocolHandler() {}, registerInterval: (x) => { clearInterval(x); return x; }, sync: async () => { synced++; } });
+  globalThis.window ??= globalThis;
+  await p.onload();
+  const cmd = cmds['send-note'];
+  assert.equal(cmd.checkCallback(true), false);
+  active = { path: 'MemoryBrain/Fleeting Notes/a.md', extension: 'md' };
+  assert.equal(cmd.checkCallback(true), false);
+  active = { path: 'Trabajo/Mía.md', extension: 'md' };
+  assert.equal(cmd.checkCallback(true), true);
+  assert.deepEqual(read, []);   // preguntar si el comando vale no lee nada
+  await p.sendNote(active);
+  assert.deepEqual(made, { 'MemoryBrain/Fleeting Notes/Mía.md': 'Mi nota de siempre.' });
+  assert.deepEqual(read, ['Trabajo/Mía.md']);
+  assert.equal(synced, 1);
+  p.data.auth.tokens = null;   // sin cuenta no copia nada
+  await p.sendNote({ path: 'Otra.md', extension: 'md' });
+  assert.equal(Object.keys(made).length, 1);
+});
