@@ -76,6 +76,12 @@ To install by hand, copy `main.js` and `manifest.json` to `<vault>/.obsidian/plu
 
 Lo que pides a ChatGPT o Claude que guarde en Memory Brain aparece en tu vault como notas en Markdown, dentro de la carpeta `MemoryBrain/`, y lo que editas ahí vuelve. No lee ni envía nada de fuera de esa carpeta, salvo la nota abierta cuando ejecutas «Enviar esta nota a Memory Brain», y no importa ni etiqueta las notas que ya tenías. Hace falta una cuenta de [Memory Brain](https://memorybrain.ai/), que es de pago. El plugin sale en español si Obsidian está en español.
 
+## Author
+
+Built by **Carlos Moya** ([@csmoya](https://github.com/csmoya)), who also builds Memory Brain. Two-way sync is where
+notes get lost, so every rule above leans the same way: when in doubt, nothing is deleted. The sync logic is tested
+against a fake server and vault (`npm test`) and end to end against the real server (`npm run e2e`).
+
 ## License
 
 [MIT](LICENSE)
