@@ -31,16 +31,19 @@ const DIR = 'MemoryBrain';
 // Enviar una nota del vault (28-dic): se copia el cuerpo a Fleeting Notes/ y sube como cualquier nota nueva. Sin su
 // frontmatter: un id o un confirmed de otro sitio cambiarían qué nota es, y son datos que el usuario no ha pedido mandar.
 const inFolder = (path) => path === DIR || path.startsWith(`${DIR}/`);
-const bodyToSend = (md) => String(md).replace(/^---\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/, '').trim();
+const bodyToSend = (md) => String(md).replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/^---[ \t]*\n(?:[\s\S]*?\n)??---[ \t]*(\n|$)/, '').trim();
 async function copyToSend(fs, path, md) {
-  const name = path.split('/').pop();
+  // Con el nombre que le pondrá el servidor (fileName de src/sync.js de la app): si no, la segunda vez no se reconoce.
+  const same = (p) => p.split('/').pop().replace(/\.md$/i, '').normalize('NFC').replace(/[\\/:*?"<>|#^[\]]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150);
+  const title = same(path) || 'Sin título';
   const body = bodyToSend(md);
   if (body.split(/\s+/).filter(Boolean).length < 3) return { error: 'short' };
   // Con ese nombre ya hay una: ni se pisa (puede tener cambios) ni se duplica.
-  const there = ((await fs.list(DIR)) || []).find((p) => isNotePath(p) && p.split('/').pop().toLowerCase() === name.toLowerCase());
+  const there = ((await fs.list(DIR)) || []).find((p) => isNotePath(p) && same(p).toLowerCase() === title.toLowerCase());
   if (there) return { error: 'exists', path: there };
-  const to = `${DIR}/Fleeting Notes/${name}`;
-  await fs.write(to, body);
+  const to = `${DIR}/Fleeting Notes/${title}.md`;
+  // Con unas propiedades propias delante, un «---» del texto no se toma por propiedades y no se pierde nada.
+  await fs.write(to, `---\ntitle: ${JSON.stringify(title)}\n---\n\n${body}\n`);
   return { path: to };
 }
 // Si desaparecen de golpe muchas notas (otro dispositivo a medio sincronizar, una carpeta movida), no se borran en el

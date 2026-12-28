@@ -82,7 +82,7 @@ test('el comando de enviar solo sale con una nota de fuera de MemoryBrain/, lee 
   assert.equal(cmd.checkCallback(true), true);
   assert.deepEqual(read, []);   // preguntar si el comando vale no lee nada
   await p.sendNote(active);
-  assert.deepEqual(made, { 'MemoryBrain/Fleeting Notes/Mía.md': 'Mi nota de siempre.' });
+  assert.deepEqual(made, { 'MemoryBrain/Fleeting Notes/Mía.md': '---\ntitle: "Mía"\n---\n\nMi nota de siempre.\n' });
   assert.deepEqual(read, ['Trabajo/Mía.md']);
   assert.equal(synced, 1);
   p.data.auth.tokens = null;   // sin cuenta no copia nada

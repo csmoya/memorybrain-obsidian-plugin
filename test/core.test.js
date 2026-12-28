@@ -2,7 +2,7 @@
 // borra y, sobre todo, que una edición del usuario no se pisa nunca.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { syncOnce, sha16, startLogin, finishLogin, authed, REDIRECT, BASE_DIRS, copyToSend, inFolder } from '../src/core.js';
+import { syncOnce, sha16, startLogin, finishLogin, authed, REDIRECT, BASE_DIRS, copyToSend, bodyToSend, inFolder } from '../src/core.js';
 
 const SERVER = 'https://app.example';
 
@@ -176,10 +176,14 @@ test('enviar una nota copia solo el cuerpo, y no pisa ni duplica la que ya está
   const fs = { list: async () => Object.keys(files), write: async (p, x) => { files[p] = x; } };
   const md = '---\nid: n7\nconfirmed: true\n---\nCobrar por adelantado funciona.\n\n---\n\nSigue.';
   assert.deepEqual(await copyToSend(fs, 'Trabajo/Cobros.md', md), { path: 'MemoryBrain/Fleeting Notes/Cobros.md' });
-  assert.equal(files['MemoryBrain/Fleeting Notes/Cobros.md'], 'Cobrar por adelantado funciona.\n\n---\n\nSigue.');
+  assert.equal(files['MemoryBrain/Fleeting Notes/Cobros.md'], '---\ntitle: "Cobros"\n---\n\nCobrar por adelantado funciona.\n\n---\n\nSigue.\n');
+  assert.equal(bodyToSend('\uFEFF---\r\na: b\r\n---\r\nUno\r\ndos'), 'Uno\ndos');
+  assert.equal(bodyToSend('---\n---\nIntro\n\n---\nResto'), 'Intro\n\n---\nResto');
   assert.deepEqual(await copyToSend(fs, 'Otra/cobros.md', 'Otro texto distinto aquí'), { error: 'exists', path: 'MemoryBrain/Fleeting Notes/Cobros.md' });
   assert.deepEqual(await copyToSend(fs, 'Corta.md', '---\na: b\n---\ndos palabras'), { error: 'short' });
   assert.equal(Object.keys(files).length, 1);
+  assert.equal((await copyToSend(fs, 'Idea #1.md', 'Una idea que tengo')).path, 'MemoryBrain/Fleeting Notes/Idea 1.md');
+  assert.equal((await copyToSend(fs, 'Idea #1.md', 'Otra versión de ella')).error, 'exists');
   assert.equal(inFolder('MemoryBrain/a.md'), true);
   assert.equal(inFolder('MemoryBrainX/a.md'), false);
 });

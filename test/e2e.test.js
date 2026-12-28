@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { registerClient, startLogin, finishLogin, syncOnce, accountOf } from '../src/core.js';
+import { registerClient, startLogin, finishLogin, syncOnce, accountOf, copyToSend } from '../src/core.js';
 
 const APP = resolve(process.env.APP_DIR || new URL('../../memorybrain-obsidian-sync', import.meta.url).pathname);
 const imp = (p) => import(pathToFileURL(`${APP}/${p}`).href);
@@ -330,3 +330,21 @@ async function login2(a, email) {
   const { verifier, state, url } = await startLogin(ORIGIN, clientId);
   return finishLogin(a.http, ORIGIN, { clientId, pending: { verifier, state }, params: await browser(a, url, email) });
 }
+
+test('una nota enviada con el comando llega entera: larga, con «---» dentro y con una cita al principio', async () => {
+  const a = app();
+  await addAccount(a.env.SPIKE, { email: 'carmen@example.com' });
+  const clientId = await registerClient(a.http, ORIGIN);
+  const { verifier, state, url } = await startLogin(ORIGIN, clientId);
+  const tokens = await finishLogin(a.http, ORIGIN, { clientId, pending: { verifier, state }, params: await browser(a, url, 'carmen@example.com') });
+  const fs = vault();
+  const largo = `---\nIntroducción\n\n---\n\n${'palabra '.repeat(900).trim()}`;
+  await copyToSend(fs, 'Trabajo/Informe #1.md', `---\ntags: x\n---\n${largo}`);
+  await copyToSend(fs, 'Cita.md', '> El tiempo es oro para todos');
+  const { report } = await syncOnce({ http: a.http, server: ORIGIN, auth: { clientId, tokens }, fs, state: {} });
+  assert.deepEqual(report.errors, []);
+  assert.equal(report.pushed.length, 2);
+  assert.ok(fs.m.get('MemoryBrain/Fleeting Notes/Informe 1.md').includes(largo));
+  assert.match(fs.m.get('MemoryBrain/Fleeting Notes/Cita.md'), /El tiempo es oro para todos/);
+  assert.equal((await copyToSend(fs, 'Trabajo/Informe #1.md', 'Otro texto ya cambiado')).error, 'exists');
+});

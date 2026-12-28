@@ -38,7 +38,7 @@ Folder and property names are in English. Your notes stay in the language you wr
 project files are in Spanish for now (`## Estado`, `## Siguiente paso`, `## Tareas`): keep them as they are, because the
 plugin uses them to read your edits.
 
-The plugin only touches the `MemoryBrain/` folder. Nothing else in your vault is read or sent anywhere.
+The plugin only touches the `MemoryBrain/` folder. Nothing else in your vault is read or sent anywhere, except a note you send with **Send this note to Memory Brain**.
 
 ## Disclosures
 
