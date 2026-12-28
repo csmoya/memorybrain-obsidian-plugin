@@ -323,6 +323,7 @@ const T = {
     sendNote: 'Enviar esta nota a Memory Brain',
     sendShort: 'Memory Brain: la nota tiene menos de 3 palabras y no se ha enviado.',
     sendExists: (p) => `Memory Brain: ya hay una nota con ese nombre en ${p} y no se ha enviado. Edita esa, o cambia el nombre de la tuya.`,
+    sent: 'Memory Brain: nota enviada. La copia está en MemoryBrain/Fleeting Notes/.',
     sendQueued: 'Memory Brain: la nota está copiada y sube en la próxima sincronización.',
     syncNow: 'Sincronizar ahora', openBrowser: 'Entra en el navegador y vuelve a Obsidian.',
     loginOk: 'Memory Brain conectado. Bajando tu memoria…', loginFail: 'No se pudo conectar con Memory Brain',
@@ -344,6 +345,7 @@ const T = {
     sendNote: 'Send this note to Memory Brain',
     sendShort: 'Memory Brain: the note has fewer than 3 words and was not sent.',
     sendExists: (p) => `Memory Brain: there is already a note with that name at ${p}, so it was not sent. Edit that one, or rename yours.`,
+    sent: 'Memory Brain: note sent. The copy is in MemoryBrain/Fleeting Notes/.',
     sendQueued: 'Memory Brain: the note was copied and goes up on the next sync.',
     syncNow: 'Sync now', openBrowser: 'Sign in in your browser and come back to Obsidian.',
     loginOk: 'Memory Brain connected. Downloading your memory…', loginFail: 'Could not connect to Memory Brain',
@@ -494,14 +496,14 @@ class MemoryBrainPlugin extends Plugin {
       const r = await copyToSend(this.fs(), file.path, await this.app.vault.read(file));
       if (r.error) { new Notice(r.error === 'short' ? t().sendShort : t().sendExists(r.path), 10000); return; }
       // Con una pasada en marcha, sync() no haría nada: se programa otra.
-      if (this.running) { this.soon(); new Notice(t().sendQueued); } else await this.sync({ manual: true });
+      if (this.running) { this.soon(); new Notice(t().sendQueued); } else await this.sync({ manual: true, sent: r.path });
     } catch (e) {
       console.error('Memory Brain send', e);
       new Notice(`${t().failed}: ${e.message}`, 10000);
     }
   }
 
-  async sync({ manual }) {
+  async sync({ manual, sent }) {
     if (this.running) return;
     if (!this.connected()) { if (manual) new Notice(t().needLogin); return; }
     this.running = true;
@@ -514,7 +516,8 @@ class MemoryBrainPlugin extends Plugin {
       this.data.lastSync = new Date().toISOString();
       await this.save();
       const changed = report.written.length + report.renamed.length + report.removed.length + report.pushed.length;
-      if (report.same || !changed) { if (manual) new Notice(t().same); }
+      if (sent && report.pushed.some((x) => x.path === sent)) new Notice(t().sent);
+      else if (report.same || !changed) { if (manual) new Notice(t().same); }
       else new Notice(t().done(report));
       if (report.pending.length) new Notice(t().pending(report.pending.length), 10000);
       if (report.held.length) new Notice(t().held(report.held.length), 15000);
